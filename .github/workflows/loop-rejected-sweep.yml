@@ -1,0 +1,65 @@
+name: Loop Rejected PR Sweep
+
+# When Jeff closes a loop PR without merging it, close its issue as "not planned" and label it
+# `rejected`, so dead work doesn't sit open with `auto-in-progress` (#453) and the weekly discovery
+# task knows not to propose it again (#468). Loop PRs come from branches named
+# `auto-improve/<issue number>-<slug>`.
+#
+# The builder removes `approved` when it claims an issue. So if the issue has `approved` again, or
+# was reopened after the PR closed, Jeff wants another try: the issue stays open and isn't labeled.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  issues: write
+
+concurrency:
+  group: loop-rejected-sweep-${{ github.event.pull_request.number }}
+
+jobs:
+  sweep:
+    if: github.event.pull_request.merged == false && startsWith(github.event.pull_request.head.ref, 'auto-improve/')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      CLOSED_AT: ${{ github.event.pull_request.closed_at }}
+    steps:
+      - name: Close and label the PR's issue
+        run: |
+          set -euo pipefail
+          if [[ ! $HEAD_REF =~ ^auto-improve/([0-9]+)- ]]; then
+            echo "Branch $HEAD_REF doesn't name an issue; nothing to do."
+            exit 0
+          fi
+          issue=${BASH_REMATCH[1]}
+          closed_on=${CLOSED_AT%%T*}
+
+          if ! info=$(gh issue view "$issue" -R "$REPO" --json state,labels 2>/dev/null); then
+            echo "#$issue isn't an issue in $REPO; nothing to do."
+            exit 0
+          fi
+          state=$(jq -r .state <<<"$info")
+          approved=$(jq '[.labels[].name] | index("approved") != null' <<<"$info")
+          reopened=$(gh api "repos/$REPO/issues/$issue/events" --paginate \
+            --jq ".[] | select(.event == \"reopened\" and .created_at > \"$CLOSED_AT\") | .id" | wc -l)
+
+          gh issue edit "$issue" -R "$REPO" --remove-label auto-in-progress >/dev/null 2>&1 || true
+
+          if [[ $approved == true || $reopened -gt 0 ]]; then
+            gh issue comment "$issue" -R "$REPO" \
+              --body "PR #$PR_NUMBER was closed without merging on $closed_on. This issue is approved again (or was reopened), so it stays open for another try."
+            exit 0
+          fi
+
+          gh issue comment "$issue" -R "$REPO" \
+            --body "PR #$PR_NUMBER was closed without merging on $closed_on, so this is closed as not planned and labeled \`rejected\`. Discovery won't propose it again unless the evidence changes. To try again, reopen it or add \`approved\`."
+          gh issue edit "$issue" -R "$REPO" --add-label rejected >/dev/null
+          gh issue edit "$issue" -R "$REPO" --remove-label auto-improvement >/dev/null 2>&1 || true
+          if [[ $state == OPEN ]]; then
+            gh issue close "$issue" -R "$REPO" --reason "not planned"
+          fi
