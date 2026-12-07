@@ -119,6 +119,35 @@ final class IngestClientTests: XCTestCase {
     XCTAssertEqual(callCount, 2)
   }
 
+  func testRetryableStatuses() {
+    for status in [500, 503, 408, 429] {
+      XCTAssertTrue(IngestClient.IngestError.serverError(status: status).isRetryable, "\(status)")
+    }
+    for status in [400, 404, 413, 422] {
+      XCTAssertFalse(IngestClient.IngestError.serverError(status: status).isRetryable, "\(status)")
+    }
+    XCTAssertFalse(IngestClient.IngestError.invalidAPIKey.isRetryable)
+    XCTAssertTrue(IngestClient.IngestError.transportError(URLError(.timedOut)).isRetryable)
+  }
+
+  func testClientErrorDoesNotRetry() async {
+    var callCount = 0
+    StubURLProtocol.handler = { _ in
+      callCount += 1
+      return (422, Data())
+    }
+    let client = IngestClient(
+      baseURL: URL(string: "https://example.com")!, apiKey: "key", session: stubbedSession())
+
+    let outcome = await client.send(
+      appVersion: "1.0", osVersion: "27.0", deviceModel: "iPhone", events: [sampleEvent()])
+
+    guard case .serverError(422) = outcome.error else {
+      return XCTFail("expected serverError(422)")
+    }
+    XCTAssertEqual(callCount, 1, "a 4xx other than 408/429 should not be retried")
+  }
+
   /// Regression test for a duplicate-ingestion risk: if a batch spans more
   /// than one 500-event chunk and an earlier chunk succeeds before a later
   /// one fails, `sentCount` must reflect only the chunk(s) that actually
