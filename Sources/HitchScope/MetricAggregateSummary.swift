@@ -84,12 +84,19 @@ struct MetricAggregateSummary: Sendable {
   /// From `environment.osVersion.buildNumber` - see `DiagnosticSummary`'s
   /// field of the same name for why this is worth the extra string.
   let osBuildNumber: String?
+  /// From `environment.latestApplicationVersion`, `.osVersion.number` and
+  /// `.deviceType` - see `DiagnosticSummary`'s fields of the same names.
+  /// `nil` when the report has no `environment`.
+  let appVersion: String?
+  let osVersion: String?
+  let deviceModel: String?
   let source: MetricAggregateSource
 
   init(
     states: [StateEntry], windowStart: Date, windowEnd: Date, kind: MetricAggregateKind,
     lowPowerModeEnabled: Bool = false, isTestFlightApp: Bool = false,
     hasExceededStateLimit: Bool = false, osBuildNumber: String? = nil,
+    appVersion: String? = nil, osVersion: String? = nil, deviceModel: String? = nil,
     source: MetricAggregateSource = .stateSnapshot
   ) {
     self.states = states
@@ -100,6 +107,9 @@ struct MetricAggregateSummary: Sendable {
     self.isTestFlightApp = isTestFlightApp
     self.hasExceededStateLimit = hasExceededStateLimit
     self.osBuildNumber = osBuildNumber
+    self.appVersion = appVersion
+    self.osVersion = osVersion
+    self.deviceModel = deviceModel
     self.source = source
   }
 }

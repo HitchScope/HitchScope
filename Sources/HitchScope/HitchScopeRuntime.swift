@@ -183,6 +183,8 @@ actor HitchScopeRuntime {
     await flush()
   }
 
+  /// The batch-level app/OS/device is only the fallback: each event and
+  /// metric carries the values from its own MetricKit report when it has them.
   private static func batch(_ payload: OutboxBatch.Payload) -> OutboxBatch {
     OutboxBatch(
       createdAt: Date(), appVersion: DeviceMetadata.appVersion,

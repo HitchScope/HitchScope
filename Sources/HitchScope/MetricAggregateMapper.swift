@@ -191,7 +191,10 @@ enum MetricAggregateMapper {
       totalAnimMs: totalAnimMs,
       peakMemoryMB: peakMemoryMB,
       source: summary.source.rawValue,
-      raw: raw
+      raw: raw,
+      appVersion: summary.appVersion,
+      osVersion: summary.osVersion,
+      deviceModel: summary.deviceModel
     )
   }
 }

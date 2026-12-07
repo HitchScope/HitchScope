@@ -172,6 +172,28 @@ final class MetricKitBridgeMetricFixtureTests: XCTestCase {
     XCTAssertEqual(summary.osBuildNumber, "24A435")
   }
 
+  /// The report's own `environment` (latestApplicationVersion "1.0", OS
+  /// "27.0", "iPhone15,2" in the raw fixture JSON), not the test host's
+  /// `DeviceMetadata`, for both report sections.
+  func testSummariesCarryTheReportsOwnAppOSAndDevice() throws {
+    for name in ["metric-20260913T053136.822", "metric-20260913T053136.820"] {
+      let report = try loadFixture(name)
+      let summaries =
+        MetricKitBridge.summarizeMetrics(report) + MetricKitBridge.summarizeFullDayInterval(report)
+      XCTAssertFalse(summaries.isEmpty, "\(name): expected summaries")
+      for summary in summaries {
+        XCTAssertEqual(summary.appVersion, "1.0", name)
+        XCTAssertEqual(summary.osVersion, "27.0", name)
+        XCTAssertEqual(summary.deviceModel, "iPhone15,2", name)
+
+        let event = MetricAggregateMapper.map(summary)
+        XCTAssertEqual(event.appVersion, "1.0", name)
+        XCTAssertEqual(event.osVersion, "27.0", name)
+        XCTAssertEqual(event.deviceModel, "iPhone15,2", name)
+      }
+    }
+  }
+
   // MARK: - summarizeFullDayInterval
 
   /// Independently counted from the raw fixture JSON: both `.820` and

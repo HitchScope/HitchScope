@@ -41,6 +41,60 @@ final class IngestModelsTests: XCTestCase {
     XCTAssertEqual(payload["threadCount"] as? Int, 3)
   }
 
+  func testEventEncodesItsOwnAppOSAndDeviceAlongsideTheRequestFallback() throws {
+    let event = IngestEvent(
+      type: .crash, states: [], occurredAt: Date(timeIntervalSince1970: 1_700_000_000),
+      payload: [:], appVersion: "1.0", osVersion: "27.0", deviceModel: "iPhone15,2")
+    let request = IngestRequest(
+      appVersion: "1.1", osVersion: "27.1", deviceModel: "iPhone15,2", events: [event])
+
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    let json = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: encoder.encode(request)) as? [String: Any])
+
+    XCTAssertEqual(json["appVersion"] as? String, "1.1")
+    XCTAssertEqual(json["osVersion"] as? String, "27.1")
+    let events = try XCTUnwrap(json["events"] as? [[String: Any]])
+    XCTAssertEqual(events[0]["appVersion"] as? String, "1.0")
+    XCTAssertEqual(events[0]["osVersion"] as? String, "27.0")
+    XCTAssertEqual(events[0]["deviceModel"] as? String, "iPhone15,2")
+  }
+
+  func testEventOmitsAppOSAndDeviceKeysWhenNil() throws {
+    let event = IngestEvent(type: .hang, states: [], occurredAt: Date(), payload: [:])
+    let json = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(event)) as? [String: Any])
+
+    XCTAssertNil(json["appVersion"])
+    XCTAssertNil(json["osVersion"])
+    XCTAssertNil(json["deviceModel"])
+  }
+
+  func testMetricEncodesItsOwnAppOSAndDevice() throws {
+    let metric = MetricAggregateMapper.map(
+      MetricAggregateSummary(
+        states: [], windowStart: Date(), windowEnd: Date(), kind: .peakMemory(megabytes: 100),
+        appVersion: "1.0", osVersion: "27.0", deviceModel: "iPhone15,2"))
+    let json = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(metric)) as? [String: Any])
+
+    XCTAssertEqual(json["appVersion"] as? String, "1.0")
+    XCTAssertEqual(json["osVersion"] as? String, "27.0")
+    XCTAssertEqual(json["deviceModel"] as? String, "iPhone15,2")
+  }
+
+  /// Outbox files written before events carried their own app/OS/device
+  /// still decode, falling back to the batch's values.
+  func testEventWithoutAppOSAndDeviceKeysStillDecodes() throws {
+    let json = #"{"type":"HANG","states":[],"occurredAt":0,"payload":{}}"#.data(using: .utf8)!
+    let event = try JSONDecoder().decode(IngestEvent.self, from: json)
+
+    XCTAssertNil(event.appVersion)
+    XCTAssertNil(event.osVersion)
+    XCTAssertNil(event.deviceModel)
+  }
+
   func testEventKindRawValuesMatchBackendEnum() {
     XCTAssertEqual(EventKind.crash.rawValue, "CRASH")
     XCTAssertEqual(EventKind.hang.rawValue, "HANG")

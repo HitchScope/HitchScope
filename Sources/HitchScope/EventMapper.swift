@@ -18,7 +18,10 @@ enum EventMapper {
       type: type,
       states: summary.states,
       occurredAt: summary.occurredAt,
-      payload: payload
+      payload: payload,
+      appVersion: summary.appVersion,
+      osVersion: summary.osVersion,
+      deviceModel: summary.deviceModel
     )
   }
 
