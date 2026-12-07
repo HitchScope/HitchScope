@@ -1,0 +1,198 @@
+import XCTest
+
+@testable import HitchScope
+
+final class OutboxTests: XCTestCase {
+  private var directory: URL!
+
+  override func setUp() {
+    super.setUp()
+    directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("OutboxTests-\(UUID().uuidString)", isDirectory: true)
+    StubURLProtocol.capturedRequests = []
+    StubURLProtocol.handler = nil
+  }
+
+  override func tearDown() {
+    try? FileManager.default.removeItem(at: directory)
+    StubURLProtocol.handler = nil
+    super.tearDown()
+  }
+
+  private func stubbedSession() -> URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StubURLProtocol.self]
+    return URLSession(configuration: config)
+  }
+
+  private func runtime() -> HitchScopeRuntime {
+    HitchScopeRuntime(
+      outboxDirectory: directory, baseURL: URL(string: "https://example.com")!,
+      session: stubbedSession(), retryDelays: [.milliseconds(10), .milliseconds(10)])
+  }
+
+  private func sampleEvent() -> IngestEvent {
+    IngestEvent(type: .hang, states: [], occurredAt: Date(), payload: ["durationMs": .int(1200)])
+  }
+
+  private func batch(createdAt: Date, events: Int = 1) -> OutboxBatch {
+    OutboxBatch(
+      createdAt: createdAt, appVersion: "1.0", osVersion: "27.0", deviceModel: "iPhone",
+      payload: .events((0..<events).map { _ in sampleEvent() }))
+  }
+
+  private func filesOnDisk() -> [URL] {
+    (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil))
+      ?? []
+  }
+
+  private static let accepted = #"{"accepted": 1}"#.data(using: .utf8)!
+
+  // MARK: - Outbox
+
+  func testBatchIsWrittenToDiskAndExcludedFromBackup() throws {
+    let outbox = Outbox(directory: directory)
+    outbox.add(batch(createdAt: Date()))
+
+    XCTAssertEqual(filesOnDisk().count, 1)
+    let values = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
+    XCTAssertEqual(values.isExcludedFromBackup, true)
+  }
+
+  func testCapDropsOldestBatchFirst() {
+    let size = (try? JSONEncoder().encode(batch(createdAt: Date())).count) ?? 0
+    // Room for two batches, not three.
+    let outbox = Outbox(directory: directory, maxBytes: size * 2 + size / 2)
+    let now = Date()
+    outbox.add(batch(createdAt: now.addingTimeInterval(-30)))
+    outbox.add(batch(createdAt: now.addingTimeInterval(-20)))
+    outbox.add(batch(createdAt: now.addingTimeInterval(-10)))
+
+    XCTAssertEqual(
+      outbox.entries.map(\.batch.createdAt),
+      [now.addingTimeInterval(-20), now.addingTimeInterval(-10)])
+    XCTAssertEqual(filesOnDisk().count, 2)
+  }
+
+  func testBatchesOlderThanSevenDaysAreDroppedOnLoad() {
+    let now = Date()
+    let writer = Outbox(directory: directory, now: { now })
+    writer.add(batch(createdAt: now.addingTimeInterval(-8 * 24 * 60 * 60)))
+    writer.add(batch(createdAt: now.addingTimeInterval(-6 * 24 * 60 * 60)))
+    XCTAssertEqual(filesOnDisk().count, 1, "the 8-day-old batch is dropped as soon as it's added")
+
+    let later = Outbox(directory: directory, now: { now.addingTimeInterval(2 * 24 * 60 * 60) })
+    XCTAssertTrue(later.entries.isEmpty, "the 6-day-old batch is 8 days old two days later")
+    XCTAssertTrue(filesOnDisk().isEmpty)
+  }
+
+  func testPartialSendKeepsOnlyTheUnsentSuffix() {
+    let outbox = Outbox(directory: directory)
+    outbox.add(batch(createdAt: Date(), events: 3))
+    let id = outbox.entries[0].id
+
+    outbox.markSent(2, of: id)
+    XCTAssertEqual(Outbox(directory: directory).entries.first?.batch.count, 1)
+
+    outbox.markSent(1, of: id)
+    XCTAssertTrue(outbox.entries.isEmpty)
+    XCTAssertTrue(filesOnDisk().isEmpty)
+  }
+
+  // MARK: - Delivery through HitchScopeRuntime
+
+  func testUnsentBatchSurvivesRelaunch() async {
+    StubURLProtocol.handler = { _ in (503, Data()) }
+    let first = runtime()
+    await first.setAPIKeyForTesting("key")
+    await first.enqueue(sampleEvent())
+    // Let the backoff run out, as if the app quit while the server slept.
+    while await first.hasScheduledRetry {
+      await first.waitForScheduledRetryForTesting()
+    }
+    let firstPending = await first.pendingBatchCount
+    XCTAssertEqual(firstPending, 1)
+    XCTAssertEqual(filesOnDisk().count, 1)
+
+    var accepted = 0
+    StubURLProtocol.handler = { _ in
+      accepted += 1
+      return (201, Self.accepted)
+    }
+    let relaunched = runtime()
+    let loaded = await relaunched.pendingBatchCount
+    XCTAssertEqual(loaded, 1, "the new process loads the batch from disk")
+    await relaunched.setAPIKeyForTesting("key")
+    await relaunched.flush()
+
+    XCTAssertEqual(accepted, 1)
+    let relaunchedPending = await relaunched.pendingBatchCount
+    XCTAssertEqual(relaunchedPending, 0)
+    XCTAssertTrue(filesOnDisk().isEmpty)
+  }
+
+  func testServerErrorThenSuccessSendsExactlyOnce() async {
+    var calls = 0
+    var accepted = 0
+    StubURLProtocol.handler = { _ in
+      calls += 1
+      // The first try and the immediate retry fail; the backoff retry lands.
+      guard calls > 2 else { return (500, Data()) }
+      accepted += 1
+      return (201, Self.accepted)
+    }
+    let runtime = runtime()
+    await runtime.setAPIKeyForTesting("key")
+
+    await runtime.enqueue(sampleEvent())
+    XCTAssertEqual(calls, 2)
+    let retryScheduled = await runtime.hasScheduledRetry
+    XCTAssertTrue(retryScheduled)
+
+    await runtime.waitForScheduledRetryForTesting()
+    // A later flush (next event, foreground) has nothing left to resend.
+    await runtime.appDidBecomeActive()
+
+    XCTAssertEqual(calls, 3)
+    XCTAssertEqual(accepted, 1)
+    let pending = await runtime.pendingBatchCount
+    XCTAssertEqual(pending, 0)
+    let stillScheduled = await runtime.hasScheduledRetry
+    XCTAssertFalse(stillScheduled)
+    XCTAssertTrue(filesOnDisk().isEmpty)
+  }
+
+  func testInvalidAPIKeyIsNotRetriedButStaysOnDisk() async {
+    var calls = 0
+    StubURLProtocol.handler = { _ in
+      calls += 1
+      return (401, Data())
+    }
+    let runtime = runtime()
+    await runtime.setAPIKeyForTesting("bad-key")
+
+    await runtime.enqueue(sampleEvent())
+
+    XCTAssertEqual(calls, 1, "401 is neither retried immediately nor scheduled")
+    let retryScheduled = await runtime.hasScheduledRetry
+    XCTAssertFalse(retryScheduled)
+    XCTAssertEqual(filesOnDisk().count, 1, "kept for a later launch")
+  }
+
+  func testUnfixableClientErrorDropsTheBatch() async {
+    var calls = 0
+    StubURLProtocol.handler = { _ in
+      calls += 1
+      return (400, Data())
+    }
+    let runtime = runtime()
+    await runtime.setAPIKeyForTesting("key")
+
+    await runtime.enqueue(sampleEvent())
+
+    XCTAssertEqual(calls, 1)
+    let retryScheduled = await runtime.hasScheduledRetry
+    XCTAssertFalse(retryScheduled)
+    XCTAssertTrue(filesOnDisk().isEmpty)
+  }
+}

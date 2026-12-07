@@ -76,7 +76,16 @@ Real MetricKit/StateReporting wiring is in, both streams:
 - **Diagnostics** (`MetricManager.diagnosticReports`) — crash, hang, launch, and memory-exception incidents, delivered immediately when they happen, relayed with the states active at the time.
 - **Metrics** (`MetricManager.metricReports`) — aggregated, windowed data (hang-time histograms, scroll-hitch ratio, launch-time histograms, peak memory), delivered roughly once a day per Apple's own reporting cadence, broken down by state. This is where the interesting numbers are — a dogfooding session may show zero diagnostic events (nothing crashed) while still producing rich metrics data once a daily report lands, and that's expected, not a bug. Every `MetricResult` kind MetricKit provides gets relayed (not just the 4 with dedicated summary stats) — anything outside the built-in set is captured generically, so nothing is silently dropped even before HitchScope has custom handling for it.
 
-Not yet handled: full symbolicated call stacks (payloads carry a small summary, not the full tree), sub-day metric windows (`MetricReport.intervalEntries` — deferred until their time-window anchoring is confirmed empirically), and on-disk persistence for anything buffered but not yet uploaded (in-memory only for now — lost if the app terminates before the next flush).
+Not yet handled: full symbolicated call stacks (payloads carry a small summary, not the full tree), sub-day metric windows (`MetricReport.intervalEntries` — deferred until their time-window anchoring is confirmed empirically).
+
+## Delivery
+
+Each diagnostic and each metric report is saved to disk before it's sent (one JSON file per batch in `Application Support/HitchScope/Outbox`, excluded from backup) and deleted once the server accepts it, so nothing is lost if the app quits before the upload goes through.
+
+- **Retries:** a failed upload is retried once straight away, then again after about 30 seconds, 2 minutes and 10 minutes while the app is running. After that it waits for the next launch (`configure`) or the next time the app becomes active, and sends everything waiting then. No background tasks are used.
+- **What retries:** server errors (5xx), 408, 429, timeouts and network errors. A 401 (invalid API key) is never retried in the same launch, but the batch is kept for a later one. Any other 4xx means the server can't accept the batch, so it's dropped.
+- **Limits:** the outbox keeps at most 7 days or 2 MB of unsent data, dropping the oldest first.
+- **No duplicates:** when part of a large batch was accepted before a later part failed, only the unsent part is kept and resent.
 
 ## Requirements
 

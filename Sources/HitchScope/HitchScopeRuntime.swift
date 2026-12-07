@@ -1,13 +1,24 @@
 import Foundation
 import os.log
 
+#if canImport(UIKit)
+  import UIKit
+#endif
+
 actor HitchScopeRuntime {
   static let shared = HitchScopeRuntime()
 
   private static let log = OSLog(subsystem: "com.hitchscope.sdk", category: "HitchScope")
-  private static let baseURL = URL(string: "https://api.hitchscope.com")!
-  private static let bufferLimit = 500
+  private static let defaultBaseURL = URL(string: "https://api.hitchscope.com")!
+  /// After `IngestClient`'s immediate retry fails: about 30 s, 2 min and
+  /// 10 min while the app is running, then wait for the next launch or
+  /// foreground. Free-tier hosts that sleep when idle take ~30 s to wake.
+  static let defaultRetryDelays: [Duration] = [.seconds(30), .seconds(120), .seconds(600)]
 
+  private let baseURL: URL
+  private let session: URLSession
+  private let retryDelays: [Duration]
+  private let outbox: Outbox
   private var apiKey: String?
   private var declaredDomains: Set<String> = []
   // Type-erased: MetricKitBridge is iOS 27+ only, but this actor itself
@@ -17,8 +28,17 @@ actor HitchScopeRuntime {
   // and every use of it below is behind its own `#available` check, on
   // earlier OS versions.
   private var bridge: Any?
-  private var buffer: [IngestEvent] = []
-  private var metricBuffer: [MetricAggregateIngestEvent] = []
+  private var foregroundObserver: (any NSObjectProtocol)?
+
+  /// The flush in progress, if any. Only one runs at a time, so a batch is
+  /// never in flight twice; a flush requested meanwhile sets
+  /// `needsAnotherPass` and waits for this one, which picks up the new batch.
+  private var flushTask: Task<Void, Never>?
+  private var needsAnotherPass = false
+  private var retryTask: Task<Void, Never>?
+  /// Index into `retryDelays` of the next backoff retry. Reset by a flush
+  /// that empties the outbox, and on foreground.
+  private var retryAttempt = 0
 
   /// Set right before a guard's early return in `reportState`/
   /// `updateVolatileMetadata` — a lightweight, test-only observability
@@ -31,14 +51,36 @@ actor HitchScopeRuntime {
   // Not private: tests construct fresh instances directly rather than
   // sharing `.shared`'s process-lifetime state (start() is intentionally
   // idempotent, which would otherwise make guard behavior untestable
-  // across multiple test methods in the same process).
-  init() {}
+  // across multiple test methods in the same process). Tests also pass their
+  // own outbox directory, stubbed session and short retry delays.
+  init(
+    outboxDirectory: URL? = Outbox.defaultDirectory(), baseURL: URL? = nil,
+    session: URLSession = .shared, retryDelays: [Duration] = defaultRetryDelays
+  ) {
+    self.outbox = Outbox(directory: outboxDirectory)
+    self.baseURL = baseURL ?? Self.defaultBaseURL
+    self.session = session
+    self.retryDelays = retryDelays
+  }
 
   /// Test-only seam: exercises the guard logic in `reportState`/
   /// `updateVolatileMetadata` without constructing a real `MetricKitBridge`
   /// (which requires a live `MetricManager`).
   func setDeclaredDomainsForTesting(_ domains: Set<String>) {
     declaredDomains = domains
+  }
+
+  /// Test-only seam: sets the key `start` would, without starting MetricKit.
+  func setAPIKeyForTesting(_ apiKey: String) {
+    self.apiKey = apiKey
+  }
+
+  var pendingBatchCount: Int { outbox.entries.count }
+  var hasScheduledRetry: Bool { retryTask != nil }
+
+  /// Test-only: waits for the scheduled backoff retry (and its flush) to finish.
+  func waitForScheduledRetryForTesting() async {
+    await retryTask?.value
   }
 
   func start(apiKey: String, trackedStates: Set<String>) {
@@ -62,6 +104,26 @@ actor HitchScopeRuntime {
     let bridge = MetricKitBridge(domains: trackedStates, sink: self)
     self.bridge = bridge
     Task { await bridge.start() }
+
+    // Send whatever an earlier launch left unsent, and again each time the
+    // app comes back to the foreground.
+    Task { await flush() }
+    #if canImport(UIKit)
+      foregroundObserver = NotificationCenter.default.addObserver(
+        forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
+      ) { [weak self] _ in
+        Task { await self?.appDidBecomeActive() }
+      }
+    #endif
+  }
+
+  /// A fresh chance after the backoff ran out (or while it's waiting):
+  /// coming to the foreground often means the network's back too.
+  func appDidBecomeActive() async {
+    retryTask?.cancel()
+    retryTask = nil
+    retryAttempt = 0
+    await flush()
   }
 
   func reportState(
@@ -108,70 +170,117 @@ actor HitchScopeRuntime {
   }
 
   func enqueue(_ event: IngestEvent) async {
-    buffer.append(event)
-    if buffer.count > Self.bufferLimit {
-      buffer.removeFirst(buffer.count - Self.bufferLimit)
-    }
+    outbox.add(Self.batch(.events([event])))
     await flush()
   }
 
   /// Metric aggregates arrive as a whole `MetricReport` at once (roughly
-  /// daily), already batched by the caller — appended and flushed together
-  /// rather than triggering one flush per value.
+  /// daily), already batched by the caller — saved and flushed together
+  /// as one batch rather than one per value.
   func enqueueMetrics(_ events: [MetricAggregateIngestEvent]) async {
     guard !events.isEmpty else { return }
-    metricBuffer.append(contentsOf: events)
-    if metricBuffer.count > Self.bufferLimit {
-      metricBuffer.removeFirst(metricBuffer.count - Self.bufferLimit)
-    }
-    await flushMetrics()
+    outbox.add(Self.batch(.metrics(events)))
+    await flush()
   }
 
-  private func flush() async {
-    guard let apiKey, !buffer.isEmpty else { return }
-    let client = IngestClient(baseURL: Self.baseURL, apiKey: apiKey)
-    let pending = buffer
-    let outcome = await client.send(
-      appVersion: DeviceMetadata.appVersion,
-      osVersion: DeviceMetadata.osVersion,
-      deviceModel: DeviceMetadata.deviceModel,
-      events: pending
-    )
-    // Drop whatever was actually sent, even on a partial failure (some
-    // chunks succeeded before one failed) — more may also have been
-    // enqueued concurrently while this flush was in flight, so this can
-    // never remove more than `pending`'s own prefix.
-    if outcome.sentCount > 0 {
-      buffer.removeFirst(min(outcome.sentCount, buffer.count))
+  private static func batch(_ payload: OutboxBatch.Payload) -> OutboxBatch {
+    OutboxBatch(
+      createdAt: Date(), appVersion: DeviceMetadata.appVersion,
+      osVersion: DeviceMetadata.osVersion, deviceModel: DeviceMetadata.deviceModel,
+      payload: payload)
+  }
+
+  /// Sends everything in the outbox, oldest first. Returns once this flush,
+  /// or the one already in progress, has finished.
+  func flush() async {
+    if let flushTask {
+      needsAnotherPass = true
+      await flushTask.value
+      return
     }
-    if let error = outcome.error {
-      os_log(
-        .error, log: Self.log, "flush failed, will retry on next event: %{public}@",
-        String(describing: error))
-    } else {
-      os_log(.default, log: Self.log, "flushed %d diagnostic event(s)", outcome.accepted)
+    let task = Task { await drain() }
+    flushTask = task
+    await task.value
+  }
+
+  private enum DrainResult {
+    case done
+    case retryLater
+    case invalidAPIKey
+  }
+
+  private func drain() async {
+    var result: DrainResult
+    repeat {
+      needsAnotherPass = false
+      result = await drainOnce()
+    } while needsAnotherPass && result == .done
+    // Cleared in the same actor turn as the last `needsAnotherPass` check,
+    // so a flush requested after this point starts a new pass.
+    flushTask = nil
+
+    switch result {
+    case .done:
+      retryTask?.cancel()
+      retryTask = nil
+      retryAttempt = 0
+    case .retryLater:
+      scheduleRetry()
+    case .invalidAPIKey:
+      // Kept on disk for a later launch (perhaps with a corrected key), but
+      // not retried in this one: the same key would fail the same way.
+      break
     }
   }
 
-  private func flushMetrics() async {
-    guard let apiKey, !metricBuffer.isEmpty else { return }
-    let client = IngestClient(baseURL: Self.baseURL, apiKey: apiKey)
-    let pending = metricBuffer
-    let outcome = await client.sendMetrics(
-      appVersion: DeviceMetadata.appVersion,
-      osVersion: DeviceMetadata.osVersion,
-      deviceModel: DeviceMetadata.deviceModel,
-      metrics: pending
-    )
-    if outcome.sentCount > 0 {
-      metricBuffer.removeFirst(min(outcome.sentCount, metricBuffer.count))
-    }
-    if let error = outcome.error {
+  private func drainOnce() async -> DrainResult {
+    guard let apiKey else { return .done }
+    let client = IngestClient(baseURL: baseURL, apiKey: apiKey, session: session)
+    for entry in outbox.entries {
+      let outcome = await client.send(entry.batch)
+      // Drop whatever was actually sent, even on a partial failure (some
+      // chunks succeeded before one failed): resending them would ingest
+      // them twice.
+      outbox.markSent(outcome.sentCount, of: entry.id)
+      guard let error = outcome.error else {
+        os_log(.default, log: Self.log, "flushed %d item(s)", outcome.accepted)
+        continue
+      }
+      if error.isRetryable {
+        os_log(
+          .error, log: Self.log, "flush failed, will retry: %{public}@",
+          String(describing: error))
+        return .retryLater
+      }
+      if case .invalidAPIKey = error {
+        os_log(.error, log: Self.log, "flush failed: the API key was rejected (401)")
+        return .invalidAPIKey
+      }
+      // Rejected in a way a retry can't fix (a 4xx such as a validation
+      // error, or an unencodable batch): drop it so it doesn't block the rest.
       os_log(
-        .error, log: Self.log, "metrics flush failed, will retry on next report: %{public}@",
+        .error, log: Self.log, "dropping a batch the server can't accept: %{public}@",
         String(describing: error))
-    } else {
-      os_log(.default, log: Self.log, "flushed %d metric aggregate(s)", outcome.accepted)
+      outbox.remove(entry.id)
     }
+    return .done
+  }
+
+  private func scheduleRetry() {
+    guard retryTask == nil, retryAttempt < retryDelays.count else { return }
+    let delay = retryDelays[retryAttempt]
+    retryAttempt += 1
+    retryTask = Task {
+      try? await Task.sleep(for: delay)
+      await retryFired()
+    }
+  }
+
+  private func retryFired() async {
+    // Checked on the actor, where cancellation happens, so a retry replaced
+    // by `appDidBecomeActive` can't clear its replacement.
+    guard !Task.isCancelled else { return }
+    retryTask = nil
+    await flush()
   }
 }

@@ -1,9 +1,8 @@
 import Foundation
 
-/// POSTs batches to hitchscope-backend's ingestion endpoints. In-memory
-/// only — no persistence, no backoff, one immediate retry on a transient
-/// failure. Buffered-but-unsent events are lost if the app terminates before
-/// the next flush; an accepted v1 limit, not an oversight.
+/// POSTs batches to hitchscope-backend's ingestion endpoints, with one
+/// immediate retry on a retryable failure. Persistence and the slower
+/// backoff retries live in `HitchScopeRuntime` and `Outbox`.
 struct IngestClient: Sendable {
   private let baseURL: URL
   private let apiKey: String
@@ -23,6 +22,18 @@ struct IngestClient: Sendable {
     case invalidAPIKey
     case serverError(status: Int)
     case transportError(Error)
+    case encodingFailed(Error)
+
+    /// 5xx, 408, 429, timeouts and network errors are worth another try;
+    /// other 4xx (and a batch that can't be encoded) would fail the same way
+    /// again. 401 never retries — the key is wrong.
+    var isRetryable: Bool {
+      switch self {
+      case .invalidAPIKey, .encodingFailed: false
+      case .serverError(let status): status >= 500 || status == 408 || status == 429
+      case .transportError: true
+      }
+    }
   }
 
   /// Result of `send`/`sendMetrics`: chunks POST strictly in order, so
@@ -39,6 +50,20 @@ struct IngestClient: Sendable {
     /// don't mean "resend the rest of this chunk" (e.g. validation).
     let accepted: Int
     let error: IngestError?
+  }
+
+  /// Sends an outbox batch to the endpoint for its kind.
+  func send(_ batch: OutboxBatch) async -> Outcome {
+    switch batch.payload {
+    case .events(let events):
+      await send(
+        appVersion: batch.appVersion, osVersion: batch.osVersion,
+        deviceModel: batch.deviceModel, events: events)
+    case .metrics(let metrics):
+      await sendMetrics(
+        appVersion: batch.appVersion, osVersion: batch.osVersion,
+        deviceModel: batch.deviceModel, metrics: metrics)
+    }
   }
 
   /// Sends one request per chunk of up to 500 events (the backend's max
@@ -92,15 +117,10 @@ struct IngestClient: Sendable {
     Int, IngestError
   > {
     let result = await attempt(path: path, body: body)
-    switch result {
-    case .success:
-      return result
-    case .failure(.invalidAPIKey):
-      // Not retryable — the key is wrong, retrying won't help.
-      return result
-    case .failure(.transportError), .failure(.serverError):
+    if case .failure(let error) = result, error.isRetryable {
       return await attempt(path: path, body: body)
     }
+    return result
   }
 
   private func attempt<Body: Encodable>(path: String, body: Body) async -> Result<Int, IngestError>
@@ -113,7 +133,7 @@ struct IngestClient: Sendable {
     do {
       urlRequest.httpBody = try encoder.encode(body)
     } catch {
-      return .failure(.transportError(error))
+      return .failure(.encodingFailed(error))
     }
 
     do {
