@@ -24,8 +24,15 @@ struct MetricAggregateIngestEvent: Codable, Sendable {
   /// string, matching `kind`'s own "no shared enum with the backend" choice.
   let source: String
   let raw: [String: JSONValue]
+  /// The app, OS and device from the report's own environment - see
+  /// `IngestEvent`'s fields of the same names.
+  var appVersion: String? = nil
+  var osVersion: String? = nil
+  var deviceModel: String? = nil
 }
 
+/// The top-level `appVersion`/`osVersion`/`deviceModel` are the fallback for
+/// metrics that don't carry their own (see `MetricAggregateIngestEvent`).
 struct MetricAggregateIngestRequest: Codable, Sendable {
   let appVersion: String
   let osVersion: String

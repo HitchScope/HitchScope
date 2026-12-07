@@ -70,11 +70,19 @@ struct DiagnosticSummary: Sendable {
   /// build, not just the marketing OS version already sent at the top level
   /// of every ingest request via `DeviceMetadata`.
   let osBuildNumber: String?
+  /// From `environment.applicationVersion`, `.osVersion.number` and
+  /// `.deviceType`: the app, OS and device the report was recorded on. A
+  /// report can be delivered after an app or OS update, so these can differ
+  /// from `DeviceMetadata` at flush time, which is only the fallback.
+  let appVersion: String?
+  let osVersion: String?
+  let deviceModel: String?
 
   init(
     states: [StateEntry], occurredAt: Date, kind: DiagnosticKind,
     lowPowerModeEnabled: Bool = false, isTestFlightApp: Bool = false,
-    osBuildNumber: String? = nil
+    osBuildNumber: String? = nil, appVersion: String? = nil, osVersion: String? = nil,
+    deviceModel: String? = nil
   ) {
     self.states = states
     self.occurredAt = occurredAt
@@ -82,5 +90,8 @@ struct DiagnosticSummary: Sendable {
     self.lowPowerModeEnabled = lowPowerModeEnabled
     self.isTestFlightApp = isTestFlightApp
     self.osBuildNumber = osBuildNumber
+    self.appVersion = appVersion
+    self.osVersion = osVersion
+    self.deviceModel = deviceModel
   }
 }

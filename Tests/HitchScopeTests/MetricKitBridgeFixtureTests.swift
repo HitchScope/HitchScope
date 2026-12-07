@@ -114,4 +114,22 @@ final class MetricKitBridgeFixtureTests: XCTestCase {
     XCTAssertFalse(summary.lowPowerModeEnabled)
     XCTAssertEqual(summary.osBuildNumber, "24A435")
   }
+
+  /// The report's own `environment` (applicationVersion "1.0", OS "27.0",
+  /// "iPhone15,2" in every raw fixture), not the test host's `DeviceMetadata`.
+  func testEveryFixtureCarriesTheReportsOwnAppOSAndDevice() throws {
+    for name in expectations.keys {
+      let report = try loadFixture(name)
+      for summary in MetricKitBridge.summarize(report) {
+        XCTAssertEqual(summary.appVersion, "1.0", name)
+        XCTAssertEqual(summary.osVersion, "27.0", name)
+        XCTAssertEqual(summary.deviceModel, "iPhone15,2", name)
+
+        let event = EventMapper.map(summary)
+        XCTAssertEqual(event.appVersion, "1.0", name)
+        XCTAssertEqual(event.osVersion, "27.0", name)
+        XCTAssertEqual(event.deviceModel, "iPhone15,2", name)
+      }
+    }
+  }
 }

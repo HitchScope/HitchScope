@@ -87,8 +87,16 @@ struct IngestEvent: Codable, Sendable {
   let states: [StateEntry]
   let occurredAt: Date
   let payload: [String: JSONValue]
+  /// The app, OS and device from the report's own environment. Omitted
+  /// when the report didn't carry one, in which case the request's
+  /// top-level values (`DeviceMetadata` at flush time) apply.
+  var appVersion: String? = nil
+  var osVersion: String? = nil
+  var deviceModel: String? = nil
 }
 
+/// The top-level `appVersion`/`osVersion`/`deviceModel` are the fallback for
+/// events that don't carry their own (see `IngestEvent`).
 struct IngestRequest: Codable, Sendable {
   let appVersion: String
   let osVersion: String

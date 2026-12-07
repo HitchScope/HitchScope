@@ -137,13 +137,19 @@ actor MetricKitBridge {
     let lowPowerModeEnabled = report.environment.lowPowerModeEnabled
     let isTestFlightApp = report.environment.isTestFlightApp
     let osBuildNumber = report.environment.osVersion.buildNumber
+    // What the incident happened on, not what's running when it's delivered
+    // (possibly after an app or OS update).
+    let appVersion = nonEmpty(report.environment.applicationVersion)
+    let osVersion = nonEmpty(report.environment.osVersion.number)
+    let deviceModel = nonEmpty(report.environment.deviceType)
 
     func summary(_ kind: DiagnosticKind) -> [DiagnosticSummary] {
       [
         DiagnosticSummary(
           states: states, occurredAt: occurredAt, kind: kind,
           lowPowerModeEnabled: lowPowerModeEnabled, isTestFlightApp: isTestFlightApp,
-          osBuildNumber: osBuildNumber)
+          osBuildNumber: osBuildNumber, appVersion: appVersion, osVersion: osVersion,
+          deviceModel: deviceModel)
       ]
     }
 
@@ -215,6 +221,11 @@ actor MetricKitBridge {
     let isTestFlightApp = report.environment?.isTestFlightApp ?? false
     let hasExceededStateLimit = report.environment?.hasExceededStateLimit ?? false
     let osBuildNumber = report.environment?.osVersion.buildNumber
+    // The newest app version in the window (MetricKit's own choice when the
+    // window spans an update), not the one running at delivery.
+    let appVersion = nonEmpty(report.environment?.latestApplicationVersion)
+    let osVersion = nonEmpty(report.environment?.osVersion.number)
+    let deviceModel = nonEmpty(report.environment?.deviceType)
 
     var summaries: [MetricAggregateSummary] = []
     for stateEntry in report.stateEntries {
@@ -230,7 +241,8 @@ actor MetricKitBridge {
           MetricAggregateSummary(
             states: states, windowStart: windowStart, windowEnd: windowEnd, kind: kind,
             lowPowerModeEnabled: lowPowerModeEnabled, isTestFlightApp: isTestFlightApp,
-            hasExceededStateLimit: hasExceededStateLimit, osBuildNumber: osBuildNumber))
+            hasExceededStateLimit: hasExceededStateLimit, osBuildNumber: osBuildNumber,
+            appVersion: appVersion, osVersion: osVersion, deviceModel: deviceModel))
       }
     }
     return summaries
@@ -257,6 +269,9 @@ actor MetricKitBridge {
     let isTestFlightApp = report.environment?.isTestFlightApp ?? false
     let hasExceededStateLimit = report.environment?.hasExceededStateLimit ?? false
     let osBuildNumber = report.environment?.osVersion.buildNumber
+    let appVersion = nonEmpty(report.environment?.latestApplicationVersion)
+    let osVersion = nonEmpty(report.environment?.osVersion.number)
+    let deviceModel = nonEmpty(report.environment?.deviceType)
 
     // Unlike `stateEntries` (always exactly one state), an interval entry's
     // `states` is the real simultaneous combination across every domain -
@@ -275,6 +290,7 @@ actor MetricKitBridge {
           states: states, windowStart: windowStart, windowEnd: windowEnd, kind: kind,
           lowPowerModeEnabled: lowPowerModeEnabled, isTestFlightApp: isTestFlightApp,
           hasExceededStateLimit: hasExceededStateLimit, osBuildNumber: osBuildNumber,
+          appVersion: appVersion, osVersion: osVersion, deviceModel: deviceModel,
           source: .fullDayInterval))
     }
     return summaries
@@ -360,6 +376,13 @@ actor MetricKitBridge {
         count: $0.count
       )
     }
+  }
+
+  /// An empty environment string means unknown: `nil`, so the request's
+  /// top-level `DeviceMetadata` value applies instead.
+  private static func nonEmpty(_ value: String?) -> String? {
+    guard let value, !value.isEmpty else { return nil }
+    return value
   }
 
   // MARK: - ReportedState.stableMetadata -> plain JSONValue
