@@ -69,6 +69,7 @@ final class IngestModelsTests: XCTestCase {
     XCTAssertNil(json["appVersion"])
     XCTAssertNil(json["osVersion"])
     XCTAssertNil(json["deviceModel"])
+    XCTAssertNil(json["eventId"])
   }
 
   func testMetricEncodesItsOwnAppOSAndDevice() throws {

@@ -119,6 +119,70 @@ final class IngestClientTests: XCTestCase {
     XCTAssertEqual(callCount, 2)
   }
 
+  /// URLProtocol sees the body as a stream, not `httpBody`.
+  private static func body(of request: URLRequest) -> Data {
+    guard let stream = request.httpBodyStream else { return request.httpBody ?? Data() }
+    stream.open()
+    defer { stream.close() }
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    while stream.hasBytesAvailable {
+      let read = stream.read(&buffer, maxLength: buffer.count)
+      guard read > 0 else { break }
+      data.append(buffer, count: read)
+    }
+    return data
+  }
+
+  private static func items(_ key: String, in request: URLRequest) -> [[String: Any]] {
+    let json = try? JSONSerialization.jsonObject(with: body(of: request)) as? [String: Any]
+    return json?[key] as? [[String: Any]] ?? []
+  }
+
+  /// A retry after a lost response resends the IDs the first try carried,
+  /// so the server stores the items once.
+  func testRetrySendsTheSameIds() async throws {
+    var callCount = 0
+    StubURLProtocol.handler = { _ in
+      callCount += 1
+      return callCount.isMultiple(of: 2)
+        ? (201, #"{"accepted": 1}"#.data(using: .utf8)!) : (503, Data())
+    }
+    let client = IngestClient(
+      baseURL: URL(string: "https://example.com")!, apiKey: "key", session: stubbedSession())
+    var event = sampleEvent()
+    event.eventId = UUID().uuidString
+    let reportId = UUID().uuidString
+    let metrics = (0..<2).map { index in
+      var metric = MetricAggregateMapper.map(
+        MetricAggregateSummary(
+          states: [], windowStart: Date(), windowEnd: Date(), kind: .peakMemory(megabytes: 100)))
+      metric.reportId = reportId
+      metric.reportIndex = index
+      return metric
+    }
+
+    let eventOutcome = await client.send(
+      appVersion: "1.0", osVersion: "27.0", deviceModel: "iPhone", events: [event])
+    let metricOutcome = await client.sendMetrics(
+      appVersion: "1.0", osVersion: "27.0", deviceModel: "iPhone", metrics: metrics)
+
+    XCTAssertNil(eventOutcome.error)
+    XCTAssertNil(metricOutcome.error)
+    let requests = StubURLProtocol.capturedRequests
+    XCTAssertEqual(requests.count, 4, "each upload fails once, then its retry lands")
+
+    for request in requests[0...1] {
+      let events = Self.items("events", in: request)
+      XCTAssertEqual(events.map { $0["eventId"] as? String }, [event.eventId])
+    }
+    for request in requests[2...3] {
+      let sent = Self.items("metrics", in: request)
+      XCTAssertEqual(sent.map { $0["reportId"] as? String }, [reportId, reportId])
+      XCTAssertEqual(sent.map { $0["reportIndex"] as? Int }, [0, 1])
+    }
+  }
+
   func testRetryableStatuses() {
     for status in [500, 503, 408, 429] {
       XCTAssertTrue(IngestClient.IngestError.serverError(status: status).isRetryable, "\(status)")

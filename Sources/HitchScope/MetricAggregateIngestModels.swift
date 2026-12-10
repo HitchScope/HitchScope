@@ -29,6 +29,13 @@ struct MetricAggregateIngestEvent: Codable, Sendable {
   var appVersion: String? = nil
   var osVersion: String? = nil
   var deviceModel: String? = nil
+  /// One UUID per `MetricReport`, shared by every item built from it, with
+  /// `reportIndex` its place in that report (0...n-1). Made once when the
+  /// report arrives and kept in the outbox, so a retry resends the same pair
+  /// and the server counts devices by report and stores each item once.
+  /// Omitted by metrics saved before IDs existed.
+  var reportId: String? = nil
+  var reportIndex: Int? = nil
 }
 
 /// The top-level `appVersion`/`osVersion`/`deviceModel` are the fallback for

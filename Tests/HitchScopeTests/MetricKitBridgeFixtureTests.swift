@@ -132,4 +132,19 @@ final class MetricKitBridgeFixtureTests: XCTestCase {
       }
     }
   }
+
+  /// Each diagnostic gets its own UUID `eventId`, made once per arrival.
+  func testEveryDiagnosticGetsItsOwnEventId() throws {
+    var eventIds: [String] = []
+    for name in expectations.keys {
+      let events = MetricKitBridge.ingestEvents(for: try loadFixture(name))
+      XCTAssertEqual(events.count, 1, name)
+      for event in events {
+        let eventId = try XCTUnwrap(event.eventId, name)
+        XCTAssertNotNil(UUID(uuidString: eventId), "\(name): eventId is a UUID")
+        eventIds.append(eventId)
+      }
+    }
+    XCTAssertEqual(Set(eventIds).count, eventIds.count, "no two diagnostics share an eventId")
+  }
 }

@@ -85,7 +85,7 @@ Each diagnostic and each metric report is saved to disk before it's sent (one JS
 - **Retries:** a failed upload is retried once straight away, then again after about 30 seconds, 2 minutes and 10 minutes while the app is running. After that it waits for the next launch (`configure`) or the next time the app becomes active, and sends everything waiting then. No background tasks are used.
 - **What retries:** server errors (5xx), 408, 429, timeouts and network errors. A 401 (invalid API key) is never retried in the same launch, but the batch is kept for a later one. Any other 4xx means the server can't accept the batch, so it's dropped.
 - **Limits:** the outbox keeps at most 7 days or 2 MB of unsent data, dropping the oldest first.
-- **No duplicates:** when part of a large batch was accepted before a later part failed, only the unsent part is kept and resent.
+- **No duplicates:** each diagnostic carries an `eventId`, and each item from a metric report carries the report's `reportId` with its `reportIndex` (0 to n-1). They're made once when the report arrives and saved with it in the outbox, so a retry resends the same IDs and the server stores each item once, even when the first try reached it but its response was lost. When part of a large batch was accepted before a later part failed, only the unsent part is kept and resent.
 
 Each event and metric carries the app version, OS version and device model from its own MetricKit report (`appVersion`, `osVersion`, `deviceModel` on the event), so a report delivered after an app or OS update is still filed under the version it was recorded on. The same fields at the top of each upload are the device's values when the batch was saved, and only apply to an event that doesn't carry its own.
 
