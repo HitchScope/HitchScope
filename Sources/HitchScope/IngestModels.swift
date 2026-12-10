@@ -93,6 +93,10 @@ struct IngestEvent: Codable, Sendable {
   var appVersion: String? = nil
   var osVersion: String? = nil
   var deviceModel: String? = nil
+  /// Made once when the diagnostic arrives and kept in the outbox, so a
+  /// retried upload resends the same ID and the server stores it once.
+  /// Omitted by events saved before IDs existed.
+  var eventId: String? = nil
 }
 
 /// The top-level `appVersion`/`osVersion`/`deviceModel` are the fallback for

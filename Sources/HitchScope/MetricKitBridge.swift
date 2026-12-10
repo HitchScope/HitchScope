@@ -82,11 +82,10 @@ actor MetricKitBridge {
     os_log(.default, log: Self.log, "started consuming diagnosticReports/metricReports")
     consumeTask = Task { [manager, sink] in
       for await report in manager.diagnosticReports {
-        let summaries = Self.summarize(report)
         let kindName = Mirror(reflecting: report.result).children.first?.label ?? "unknown"
         os_log(.default, log: Self.log, "received diagnosticReport: kind=%{public}@", kindName)
-        for summary in summaries {
-          await sink.enqueue(EventMapper.map(summary))
+        for event in Self.ingestEvents(for: report) {
+          await sink.enqueue(event)
         }
       }
     }
@@ -95,14 +94,36 @@ actor MetricKitBridge {
         // Metrics arrive as a whole report at once (roughly daily, per
         // Apple's own docs) - batch the whole report into one flush rather
         // than one per value, keeping each ingest payload coherent.
-        let summaries = Self.summarizeMetrics(report) + Self.summarizeFullDayInterval(report)
+        let events = Self.ingestMetrics(for: report)
         os_log(
           .default, log: Self.log,
           "received metricReport: %d state entries, %d summaries, %d interval entries",
-          report.stateEntries.count, summaries.count, report.intervalEntries.count)
-        let events = summaries.map(MetricAggregateMapper.map)
+          report.stateEntries.count, events.count, report.intervalEntries.count)
         await sink.enqueueMetrics(events)
       }
+    }
+  }
+
+  /// A diagnostic report's wire events, each with its own `eventId`, made
+  /// here once so the outbox keeps it across retries.
+  static func ingestEvents(for report: DiagnosticReport) -> [IngestEvent] {
+    summarize(report).map {
+      var event = EventMapper.map($0)
+      event.eventId = UUID().uuidString
+      return event
+    }
+  }
+
+  /// A metric report's wire items, all sharing one `reportId` made here once
+  /// per report, with `reportIndex` 0...n-1 in order.
+  static func ingestMetrics(for report: MetricReport) -> [MetricAggregateIngestEvent] {
+    let reportId = UUID().uuidString
+    let summaries = summarizeMetrics(report) + summarizeFullDayInterval(report)
+    return summaries.enumerated().map { index, summary in
+      var event = MetricAggregateMapper.map(summary)
+      event.reportId = reportId
+      event.reportIndex = index
+      return event
     }
   }
 

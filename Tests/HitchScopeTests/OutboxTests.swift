@@ -99,6 +99,40 @@ final class OutboxTests: XCTestCase {
     XCTAssertTrue(filesOnDisk().isEmpty)
   }
 
+  /// A retry after relaunch resends the IDs made when the report arrived,
+  /// so the server can drop the duplicate.
+  func testReportAndEventIdsSurviveTheRoundTripToDisk() throws {
+    var event = sampleEvent()
+    event.eventId = "E1A3C1B4-0D6C-4C59-9D3C-2E54B3B0A001"
+    var metric = MetricAggregateMapper.map(
+      MetricAggregateSummary(
+        states: [], windowStart: Date(), windowEnd: Date(), kind: .peakMemory(megabytes: 100)))
+    metric.reportId = "7F0C2D9E-5B1A-4E8F-A1D2-3C4B5A6F7E80"
+    metric.reportIndex = 3
+
+    let outbox = Outbox(directory: directory)
+    outbox.add(
+      OutboxBatch(
+        createdAt: Date(), appVersion: "1.0", osVersion: "27.0", deviceModel: "iPhone",
+        payload: .events([event])))
+    outbox.add(
+      OutboxBatch(
+        createdAt: Date().addingTimeInterval(1), appVersion: "1.0", osVersion: "27.0",
+        deviceModel: "iPhone", payload: .metrics([metric])))
+
+    let reloaded = Outbox(directory: directory).entries.map(\.batch.payload)
+    XCTAssertEqual(reloaded.count, 2)
+    for payload in reloaded {
+      switch payload {
+      case .events(let events):
+        XCTAssertEqual(events.map(\.eventId), [event.eventId])
+      case .metrics(let metrics):
+        XCTAssertEqual(metrics.map(\.reportId), [metric.reportId])
+        XCTAssertEqual(metrics.map(\.reportIndex), [3])
+      }
+    }
+  }
+
   // MARK: - Delivery through HitchScopeRuntime
 
   func testUnsentBatchSurvivesRelaunch() async {

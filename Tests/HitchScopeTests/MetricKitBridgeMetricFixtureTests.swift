@@ -256,6 +256,35 @@ final class MetricKitBridgeMetricFixtureTests: XCTestCase {
     for summary in intervalSummaries { XCTAssertEqual(summary.source, .fullDayInterval) }
   }
 
+  // MARK: - ingestMetrics (report identity)
+
+  /// Every item from one report shares one `reportId`, indexed 0...n-1 in
+  /// order (stateEntries first, then the full-day interval), and each report
+  /// gets its own ID.
+  func testEveryItemFromOneReportSharesOneReportIdWithIndexesInOrder() throws {
+    var reportIds: Set<String> = []
+    for name in [
+      "metric-20260913T053136.820", "metric-20260913T053136.822",
+      "metric-20260914T051245.159", "metric-20260914T051245.161",
+    ] {
+      let report = try loadFixture(name)
+      let events = MetricKitBridge.ingestMetrics(for: report)
+      let expected =
+        MetricKitBridge.summarizeMetrics(report) + MetricKitBridge.summarizeFullDayInterval(report)
+
+      XCTAssertFalse(events.isEmpty, "\(name): expected items")
+      XCTAssertEqual(events.count, expected.count, name)
+      let ids = Set(events.map(\.reportId))
+      XCTAssertEqual(ids.count, 1, "\(name): one reportId per report")
+      let reportId = try XCTUnwrap(events.first?.reportId, name)
+      XCTAssertNotNil(UUID(uuidString: reportId), "\(name): reportId is a UUID")
+      XCTAssertEqual(events.map(\.reportIndex), (0..<events.count).map { Optional($0) }, name)
+      XCTAssertEqual(events.map(\.kind), expected.map(kindName(for:)), name)
+      reportIds.insert(reportId)
+    }
+    XCTAssertEqual(reportIds.count, 4, "each report gets its own reportId")
+  }
+
   func testEveryRealSummaryMapsToAnIngestEventWithoutCrashing() throws {
     for name in [
       "metric-20260913T053136.820", "metric-20260913T053136.822",
