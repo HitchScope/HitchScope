@@ -113,6 +113,41 @@ struct IngestClient: Sendable {
     return Outcome(sentCount: sentCount, accepted: totalAccepted, error: nil)
   }
 
+  enum KeyCheckResult: Equatable, Sendable {
+    case accepted(appName: String?)
+    case rejected
+    /// A network error: no answer from the server.
+    case offline
+    /// Any other status (a 5xx, a 429): the key's state is unknown.
+    case unexpectedStatus(Int)
+  }
+
+  /// One `GET v1/ingest/check`, so a new install learns whether its key
+  /// works without waiting for MetricKit's first report. Never retried:
+  /// it's only feedback for the developer, and reporting doesn't depend on it.
+  func checkKey() async -> KeyCheckResult {
+    var urlRequest = URLRequest(url: baseURL.appendingPathComponent("v1/ingest/check"))
+    urlRequest.httpMethod = "GET"
+    urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+    urlRequest.timeoutInterval = 15
+
+    do {
+      let (data, response) = try await session.data(for: urlRequest)
+      guard let httpResponse = response as? HTTPURLResponse else { return .offline }
+      switch httpResponse.statusCode {
+      case 200:
+        let decoded = try? JSONDecoder().decode(KeyCheckResponse.self, from: data)
+        return .accepted(appName: decoded?.appName)
+      case 401:
+        return .rejected
+      default:
+        return .unexpectedStatus(httpResponse.statusCode)
+      }
+    } catch {
+      return .offline
+    }
+  }
+
   private func postWithRetry<Body: Encodable>(path: String, body: Body) async -> Result<
     Int, IngestError
   > {
