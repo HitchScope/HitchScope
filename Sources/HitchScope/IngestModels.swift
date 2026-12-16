@@ -111,3 +111,8 @@ struct IngestRequest: Codable, Sendable {
 struct IngestResponse: Codable, Sendable {
   let accepted: Int
 }
+
+/// `GET /v1/ingest/check`'s 200 body. Only the app name is read, for the log.
+struct KeyCheckResponse: Codable, Sendable {
+  let appName: String?
+}

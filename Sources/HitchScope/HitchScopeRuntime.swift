@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import os.log
 
@@ -14,11 +15,18 @@ actor HitchScopeRuntime {
   /// 10 min while the app is running, then wait for the next launch or
   /// foreground. Free-tier hosts that sleep when idle take ~30 s to wake.
   static let defaultRetryDelays: [Duration] = [.seconds(30), .seconds(120), .seconds(600)]
+  /// The launch key check runs at most this often, so frequent launches
+  /// don't add traffic.
+  static let keyCheckInterval: TimeInterval = 24 * 60 * 60
+  private static let keyCheckDateDefaultsKey = "com.hitchscope.sdk.keyCheck.date"
+  private static let keyCheckKeyDefaultsKey = "com.hitchscope.sdk.keyCheck.keyFingerprint"
 
   private let baseURL: URL
   private let session: URLSession
   private let retryDelays: [Duration]
   private let outbox: Outbox
+  private let defaults: UserDefaults
+  private let now: @Sendable () -> Date
   private var apiKey: String?
   private var declaredDomains: Set<String> = []
   // Type-erased: MetricKitBridge is iOS 27+ only, but this actor itself
@@ -40,6 +48,10 @@ actor HitchScopeRuntime {
   /// that empties the outbox, and on foreground.
   private var retryAttempt = 0
 
+  /// The last key check's console message: a test-only seam, like
+  /// `lastRejectionReason`.
+  private(set) var lastKeyCheckMessage: String?
+
   /// Set right before a guard's early return in `reportState`/
   /// `updateVolatileMetadata` — a lightweight, test-only observability
   /// seam so guard behavior is assertable without mocking `MetricKitBridge`
@@ -55,12 +67,15 @@ actor HitchScopeRuntime {
   // own outbox directory, stubbed session and short retry delays.
   init(
     outboxDirectory: URL? = Outbox.defaultDirectory(), baseURL: URL? = nil,
-    session: URLSession = .shared, retryDelays: [Duration] = defaultRetryDelays
+    session: URLSession = .shared, retryDelays: [Duration] = defaultRetryDelays,
+    defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = { Date() }
   ) {
     self.outbox = Outbox(directory: outboxDirectory)
     self.baseURL = baseURL ?? Self.defaultBaseURL
     self.session = session
     self.retryDelays = retryDelays
+    self.defaults = defaults
+    self.now = now
   }
 
   /// Test-only seam: exercises the guard logic in `reportState`/
@@ -105,6 +120,10 @@ actor HitchScopeRuntime {
     self.bridge = bridge
     Task { await bridge.start() }
 
+    // Confirm the key now instead of at the first flush, which can be a day
+    // away. In the background: configure() and reporting never wait on it.
+    Task { _ = await checkAPIKeyIfDue() }
+
     // Send whatever an earlier launch left unsent, and again each time the
     // app comes back to the foreground.
     Task { await flush() }
@@ -115,6 +134,47 @@ actor HitchScopeRuntime {
         Task { await self?.appDidBecomeActive() }
       }
     #endif
+  }
+
+  /// Checks the key with the backend and logs the result, unless this key
+  /// was already checked in the last 24 hours. Returns `nil` when skipped.
+  /// Only an answer from the server counts as a check: offline, the next
+  /// launch tries again. Never logs the key itself.
+  func checkAPIKeyIfDue() async -> IngestClient.KeyCheckResult? {
+    guard let apiKey else { return nil }
+    // A fingerprint, not the key, so a changed key is checked straight away.
+    let fingerprint = SHA256.hash(data: Data(apiKey.utf8))
+      .map { String(format: "%02x", $0) }.joined()
+    if defaults.string(forKey: Self.keyCheckKeyDefaultsKey) == fingerprint,
+      let last = defaults.object(forKey: Self.keyCheckDateDefaultsKey) as? Date,
+      now().timeIntervalSince(last) < Self.keyCheckInterval
+    {
+      return nil
+    }
+
+    let client = IngestClient(baseURL: baseURL, apiKey: apiKey, session: session)
+    let result = await client.checkKey()
+    switch result {
+    case .accepted(let appName):
+      let message = appName.map { "API key accepted for \($0)" } ?? "API key accepted"
+      lastKeyCheckMessage = message
+      os_log(.default, log: Self.log, "%{public}@", message)
+    case .rejected:
+      let message = "API key rejected (401): check the key in Settings → Apps"
+      lastKeyCheckMessage = message
+      os_log(.error, log: Self.log, "%{public}@", message)
+    case .offline:
+      lastKeyCheckMessage = "key check skipped (offline)"
+      os_log(.info, log: Self.log, "key check skipped (offline)")
+      return result
+    case .unexpectedStatus(let status):
+      lastKeyCheckMessage = "key check skipped (status \(status))"
+      os_log(.info, log: Self.log, "key check skipped (status %d)", status)
+      return result
+    }
+    defaults.set(now(), forKey: Self.keyCheckDateDefaultsKey)
+    defaults.set(fingerprint, forKey: Self.keyCheckKeyDefaultsKey)
+    return result
   }
 
   /// A fresh chance after the backoff ran out (or while it's waiting):

@@ -68,6 +68,7 @@ Put continuously-changing values in volatile metadata, not in the label — Appl
 - **Rate limit**: report state at human-interaction timescales (button taps, screen navigation) — calling `reportState`/`updateVolatileMetadata` in a tight loop or per-frame causes StateReporting to silently drop data. This is Apple's own limit, not something HitchScope can work around transparently.
 - **Empty string vs. `nil`**: pass `nil` to clear a domain's active state. Passing `""` is refused by HitchScope (logged, not forwarded) — Apple's underlying API crashes the process on an empty string.
 - **Undeclared domains are ignored** (logged): every domain you intend to use must be listed in `configure(trackedStates:)` up front.
+- **The API key is checked at launch**: `configure` confirms the key with HitchScope in the background (at most once a day per key) and logs "API key accepted for <app>" or "API key rejected (401)" to the console, so a wrong key shows up right away instead of at the first report a day later. Offline, the check is skipped; it never affects reporting.
 
 ## Status
 
