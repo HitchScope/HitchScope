@@ -10,6 +10,11 @@ import Foundation
 public struct HitchScope {
   private init() {}
 
+  /// This SDK's release version, sent with each metric upload so the server
+  /// can tell which SDK version recorded the data. Update it with every
+  /// release tag (see the README's "Releasing" steps).
+  public static let version = "0.0.4"
+
   /// Every state-reporting domain you intend to use must be declared here —
   /// MetricKit fixes its enabled domains when the manager is constructed
   /// and has no way to add one later. Calling this a second time has no

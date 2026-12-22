@@ -249,7 +249,7 @@ actor HitchScopeRuntime {
     OutboxBatch(
       createdAt: Date(), appVersion: DeviceMetadata.appVersion,
       osVersion: DeviceMetadata.osVersion, deviceModel: DeviceMetadata.deviceModel,
-      payload: payload)
+      payload: payload, sdkVersion: HitchScope.version)
   }
 
   /// Sends everything in the outbox, oldest first. Returns once this flush,
