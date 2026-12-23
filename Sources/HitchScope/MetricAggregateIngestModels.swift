@@ -45,4 +45,7 @@ struct MetricAggregateIngestRequest: Codable, Sendable {
   let osVersion: String
   let deviceModel: String
   let metrics: [MetricAggregateIngestEvent]
+  /// `HitchScope.version` of the SDK that saved the batch. Omitted for
+  /// batches saved by an SDK older than the field.
+  var sdkVersion: String? = nil
 }

@@ -135,6 +135,62 @@ final class OutboxTests: XCTestCase {
 
   // MARK: - Delivery through HitchScopeRuntime
 
+  private func sampleMetric() -> MetricAggregateIngestEvent {
+    MetricAggregateMapper.map(
+      MetricAggregateSummary(
+        states: [], windowStart: Date(), windowEnd: Date(), kind: .peakMemory(megabytes: 100)))
+  }
+
+  /// The first request's top-level JSON. URLProtocol sees the body as a stream.
+  private static func firstRequestBody() -> [String: Any] {
+    guard let request = StubURLProtocol.capturedRequests.first else { return [:] }
+    var data = request.httpBody ?? Data()
+    if let stream = request.httpBodyStream {
+      stream.open()
+      defer { stream.close() }
+      var buffer = [UInt8](repeating: 0, count: 4096)
+      while stream.hasBytesAvailable {
+        let read = stream.read(&buffer, maxLength: buffer.count)
+        guard read > 0 else { break }
+        data.append(buffer, count: read)
+      }
+    }
+    return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+  }
+
+  func testMetricUploadCarriesTheSDKVersion() async {
+    StubURLProtocol.handler = { _ in (201, Self.accepted) }
+    let runtime = runtime()
+    await runtime.setAPIKeyForTesting("key")
+
+    await runtime.enqueueMetrics([sampleMetric()])
+
+    let body = Self.firstRequestBody()
+    XCTAssertEqual(body["sdkVersion"] as? String, HitchScope.version)
+    XCTAssertEqual((body["metrics"] as? [Any])?.count, 1)
+  }
+
+  /// A batch saved by an SDK older than the field has no `sdkVersion` on
+  /// disk. It still loads and sends, just without one.
+  func testBatchSavedBeforeTheSDKVersionFieldStillSends() async throws {
+    Outbox(directory: directory).add(
+      OutboxBatch(
+        createdAt: Date(), appVersion: "1.0", osVersion: "27.0", deviceModel: "iPhone",
+        payload: .metrics([sampleMetric()])))
+    let saved = try String(contentsOf: XCTUnwrap(filesOnDisk().first), encoding: .utf8)
+    XCTAssertFalse(saved.contains("sdkVersion"), "saved in the pre-field shape")
+
+    StubURLProtocol.handler = { _ in (201, Self.accepted) }
+    let relaunched = runtime()
+    await relaunched.setAPIKeyForTesting("key")
+    await relaunched.flush()
+
+    let body = Self.firstRequestBody()
+    XCTAssertEqual((body["metrics"] as? [Any])?.count, 1)
+    XCTAssertNil(body["sdkVersion"])
+    XCTAssertTrue(filesOnDisk().isEmpty)
+  }
+
   func testUnsentBatchSurvivesRelaunch() async {
     StubURLProtocol.handler = { _ in (503, Data()) }
     let first = runtime()

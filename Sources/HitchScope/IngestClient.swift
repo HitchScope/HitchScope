@@ -62,7 +62,7 @@ struct IngestClient: Sendable {
     case .metrics(let metrics):
       await sendMetrics(
         appVersion: batch.appVersion, osVersion: batch.osVersion,
-        deviceModel: batch.deviceModel, metrics: metrics)
+        deviceModel: batch.deviceModel, metrics: metrics, sdkVersion: batch.sdkVersion)
     }
   }
 
@@ -93,7 +93,7 @@ struct IngestClient: Sendable {
   /// independent `AsyncSequence`s and avoids coupling their batching cadence).
   func sendMetrics(
     appVersion: String, osVersion: String, deviceModel: String,
-    metrics: [MetricAggregateIngestEvent]
+    metrics: [MetricAggregateIngestEvent], sdkVersion: String? = nil
   )
     async -> Outcome
   {
@@ -101,7 +101,8 @@ struct IngestClient: Sendable {
     var totalAccepted = 0
     for chunk in metrics.chunked(into: 500) {
       let request = MetricAggregateIngestRequest(
-        appVersion: appVersion, osVersion: osVersion, deviceModel: deviceModel, metrics: chunk)
+        appVersion: appVersion, osVersion: osVersion, deviceModel: deviceModel, metrics: chunk,
+        sdkVersion: sdkVersion)
       switch await postWithRetry(path: "v1/ingest-metrics", body: request) {
       case .success(let accepted):
         sentCount += chunk.count

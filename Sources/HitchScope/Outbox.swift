@@ -15,6 +15,9 @@ struct OutboxBatch: Codable, Sendable {
   let osVersion: String
   let deviceModel: String
   let payload: Payload
+  /// `HitchScope.version` when the batch was saved. Nil for batches saved by
+  /// an SDK older than the field, which still decode and send without it.
+  var sdkVersion: String? = nil
 
   var count: Int {
     switch payload {
@@ -33,7 +36,7 @@ struct OutboxBatch: Codable, Sendable {
       }
     return OutboxBatch(
       createdAt: createdAt, appVersion: appVersion, osVersion: osVersion,
-      deviceModel: deviceModel, payload: payload)
+      deviceModel: deviceModel, payload: payload, sdkVersion: sdkVersion)
   }
 }
 
