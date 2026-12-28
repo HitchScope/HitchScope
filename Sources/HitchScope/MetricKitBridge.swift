@@ -90,11 +90,16 @@ actor MetricKitBridge {
       }
     }
     consumeMetricsTask = Task { [manager, sink] in
+      // Read here, off the main thread, once per launch.
+      let isDevelopmentBuild = BuildEnvironment.isDevelopmentBuild
+      let runningAppVersion = DeviceMetadata.appVersion
       for await report in manager.metricReports {
         // Metrics arrive as a whole report at once (roughly daily, per
         // Apple's own docs) - batch the whole report into one flush rather
         // than one per value, keeping each ingest payload coherent.
-        let events = Self.ingestMetrics(for: report)
+        let events = Self.ingestMetrics(
+          for: report, isDevelopmentBuild: isDevelopmentBuild,
+          runningAppVersion: runningAppVersion)
         os_log(
           .default, log: Self.log,
           "received metricReport: %d state entries, %d summaries, %d interval entries",
@@ -115,12 +120,19 @@ actor MetricKitBridge {
   }
 
   /// A metric report's wire items, all sharing one `reportId` made here once
-  /// per report, with `reportIndex` 0...n-1 in order.
-  static func ingestMetrics(for report: MetricReport) -> [MetricAggregateIngestEvent] {
+  /// per report, with `reportIndex` 0...n-1 in order. Items recorded on the
+  /// running version of a development build carry `raw.isDevelopmentBuild`,
+  /// saved with them in the outbox so a retry sends the same value.
+  static func ingestMetrics(
+    for report: MetricReport, isDevelopmentBuild: Bool, runningAppVersion: String
+  ) -> [MetricAggregateIngestEvent] {
     let reportId = UUID().uuidString
     let summaries = summarizeMetrics(report) + summarizeFullDayInterval(report)
     return summaries.enumerated().map { index, summary in
-      var event = MetricAggregateMapper.map(summary)
+      let flagged = BuildEnvironment.shouldFlagReport(
+        appVersion: summary.appVersion, isDevelopmentBuild: isDevelopmentBuild,
+        runningAppVersion: runningAppVersion)
+      var event = MetricAggregateMapper.map(summary, isDevelopmentBuild: flagged)
       event.reportId = reportId
       event.reportIndex = index
       return event

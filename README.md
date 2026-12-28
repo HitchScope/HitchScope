@@ -90,6 +90,8 @@ Each diagnostic and each metric report is saved to disk before it's sent (one JS
 
 Each metric upload also carries `sdkVersion`, the `HitchScope.version` of the SDK that saved the batch (for example `"0.0.4"`), so the server can tell which SDK version sent its data. Batches saved by an older SDK, still waiting in the outbox after an update, are sent without it.
 
+**Development builds:** metrics from a build run from Xcode (a simulator, or a device build whose provisioning profile allows debugging) carry `isDevelopmentBuild: true` in their `raw` data, so they don't count toward release comparisons. App Store, TestFlight, ad hoc and enterprise builds aren't flagged. Only reports recorded on the version that's running are flagged: a report from an earlier App Store version, delivered after you install a development build over it, still counts.
+
 Each event and metric carries the app version, OS version and device model from its own MetricKit report (`appVersion`, `osVersion`, `deviceModel` on the event), so a report delivered after an app or OS update is still filed under the version it was recorded on. The same fields at the top of each upload are the device's values when the batch was saved, and only apply to an event that doesn't carry its own.
 
 ## Requirements

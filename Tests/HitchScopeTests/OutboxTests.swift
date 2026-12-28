@@ -100,13 +100,14 @@ final class OutboxTests: XCTestCase {
   }
 
   /// A retry after relaunch resends the IDs made when the report arrived,
-  /// so the server can drop the duplicate.
+  /// so the server can drop the duplicate, and the same development-build flag.
   func testReportAndEventIdsSurviveTheRoundTripToDisk() throws {
     var event = sampleEvent()
     event.eventId = "E1A3C1B4-0D6C-4C59-9D3C-2E54B3B0A001"
     var metric = MetricAggregateMapper.map(
       MetricAggregateSummary(
-        states: [], windowStart: Date(), windowEnd: Date(), kind: .peakMemory(megabytes: 100)))
+        states: [], windowStart: Date(), windowEnd: Date(), kind: .peakMemory(megabytes: 100)),
+      isDevelopmentBuild: true)
     metric.reportId = "7F0C2D9E-5B1A-4E8F-A1D2-3C4B5A6F7E80"
     metric.reportIndex = 3
 
@@ -129,6 +130,7 @@ final class OutboxTests: XCTestCase {
       case .metrics(let metrics):
         XCTAssertEqual(metrics.map(\.reportId), [metric.reportId])
         XCTAssertEqual(metrics.map(\.reportIndex), [3])
+        XCTAssertEqual(metrics.first?.raw["isDevelopmentBuild"], .bool(true))
       }
     }
   }

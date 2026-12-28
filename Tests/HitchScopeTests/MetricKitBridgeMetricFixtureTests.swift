@@ -268,7 +268,8 @@ final class MetricKitBridgeMetricFixtureTests: XCTestCase {
       "metric-20260914T051245.159", "metric-20260914T051245.161",
     ] {
       let report = try loadFixture(name)
-      let events = MetricKitBridge.ingestMetrics(for: report)
+      let events = MetricKitBridge.ingestMetrics(
+        for: report, isDevelopmentBuild: false, runningAppVersion: "1.0")
       let expected =
         MetricKitBridge.summarizeMetrics(report) + MetricKitBridge.summarizeFullDayInterval(report)
 
@@ -283,6 +284,25 @@ final class MetricKitBridgeMetricFixtureTests: XCTestCase {
       reportIds.insert(reportId)
     }
     XCTAssertEqual(reportIds.count, 4, "each report gets its own reportId")
+  }
+
+  /// The fixtures were recorded on app version 1.0: flagged only when a
+  /// development build of 1.0 receives them.
+  func testDevelopmentBuildFlagsOnlyReportsFromTheRunningVersion() throws {
+    let report = try loadFixture("metric-20260913T053136.820")
+
+    let current = MetricKitBridge.ingestMetrics(
+      for: report, isDevelopmentBuild: true, runningAppVersion: "1.0")
+    XCTAssertFalse(current.isEmpty)
+    for event in current { XCTAssertEqual(event.raw["isDevelopmentBuild"], .bool(true)) }
+
+    let earlier = MetricKitBridge.ingestMetrics(
+      for: report, isDevelopmentBuild: true, runningAppVersion: "1.1")
+    for event in earlier { XCTAssertNil(event.raw["isDevelopmentBuild"]) }
+
+    let release = MetricKitBridge.ingestMetrics(
+      for: report, isDevelopmentBuild: false, runningAppVersion: "1.0")
+    for event in release { XCTAssertNil(event.raw["isDevelopmentBuild"]) }
   }
 
   func testEveryRealSummaryMapsToAnIngestEventWithoutCrashing() throws {

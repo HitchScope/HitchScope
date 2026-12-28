@@ -4,7 +4,17 @@ import Foundation
 /// `MetricAggregateIngestEvent`. Plain types only — no Apple framework
 /// types, no availability annotation, fully unit-testable.
 enum MetricAggregateMapper {
-  static func map(_ summary: MetricAggregateSummary) -> MetricAggregateIngestEvent {
+  /// `isDevelopmentBuild` adds `raw.isDevelopmentBuild: true` (see
+  /// `BuildEnvironment.shouldFlagReport`); otherwise the key is left out.
+  static func map(
+    _ summary: MetricAggregateSummary, isDevelopmentBuild: Bool = false
+  ) -> MetricAggregateIngestEvent {
+    var event = mapSummary(summary)
+    if isDevelopmentBuild { event.raw["isDevelopmentBuild"] = .bool(true) }
+    return event
+  }
+
+  private static func mapSummary(_ summary: MetricAggregateSummary) -> MetricAggregateIngestEvent {
     switch summary.kind {
     case .hangTime(let buckets):
       let stats = percentileStats(buckets: buckets)

@@ -63,7 +63,7 @@ final class FixtureReplayExportTests: XCTestCase {
         MetricKitBridge.summarizeMetrics(report)
         + MetricKitBridge
         .summarizeFullDayInterval(report)
-      let metrics = summaries.map(MetricAggregateMapper.map)
+      let metrics = summaries.map { MetricAggregateMapper.map($0) }
       let request = MetricAggregateIngestRequest(
         appVersion: report.environment?.latestApplicationVersion ?? "unknown",
         osVersion: report.environment?.osVersion.number ?? "unknown",
