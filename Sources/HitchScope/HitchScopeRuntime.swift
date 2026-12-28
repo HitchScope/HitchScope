@@ -60,6 +60,12 @@ actor HitchScopeRuntime {
   /// passed both guards.
   private(set) var lastRejectionReason: String?
 
+  /// Test-only: once `recordAppliedStatesForTesting()` turns it on, each
+  /// `reportState` that passes the guards is added as "domain=label" ("nil"
+  /// for a cleared state), so tests can check the order calls were applied
+  /// in. `nil`, and never grows, outside tests.
+  private(set) var appliedStateLog: [String]?
+
   // Not private: tests construct fresh instances directly rather than
   // sharing `.shared`'s process-lifetime state (start() is intentionally
   // idempotent, which would otherwise make guard behavior untestable
@@ -88,6 +94,10 @@ actor HitchScopeRuntime {
   /// Test-only seam: sets the key `start` would, without starting MetricKit.
   func setAPIKeyForTesting(_ apiKey: String) {
     self.apiKey = apiKey
+  }
+
+  func recordAppliedStatesForTesting() {
+    appliedStateLog = []
   }
 
   var pendingBatchCount: Int { outbox.entries.count }
@@ -209,6 +219,7 @@ actor HitchScopeRuntime {
       return
     }
     lastRejectionReason = nil
+    appliedStateLog?.append("\(domain)=\(label ?? "nil")")
     guard #available(iOS 27, *), let bridge = bridge as? MetricKitBridge else { return }
     await bridge.reportState(
       domain: domain, label: label, stableMetadata: stableMetadata,

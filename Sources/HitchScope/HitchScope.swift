@@ -19,8 +19,12 @@ public struct HitchScope {
   /// MetricKit fixes its enabled domains when the manager is constructed
   /// and has no way to add one later. Calling this a second time has no
   /// effect (idempotent — avoids double-subscribing to MetricKit).
+  ///
+  /// `configure`, `reportState` and `updateVolatileMetadata` are applied in
+  /// the order they're called, so a state reported straight after
+  /// `configure` is recorded.
   public static func configure(apiKey: String, trackedStates: Set<String>) {
-    Task { await HitchScopeRuntime.shared.start(apiKey: apiKey, trackedStates: trackedStates) }
+    CommandQueue.shared.send(.configure(apiKey: apiKey, trackedStates: trackedStates))
   }
 
   /// Report a state transition on a declared domain. `label` should be one
@@ -49,14 +53,13 @@ public struct HitchScope {
     stableMetadata: [String: HitchScopeMetadataValue] = [:],
     volatileMetadata: [String: HitchScopeMetadataValue] = [:]
   ) {
-    Task {
-      await HitchScopeRuntime.shared.reportState(
+    CommandQueue.shared.send(
+      .reportState(
         domain: domain,
         label: label,
         stableMetadata: stableMetadata,
         volatileMetadata: volatileMetadata
-      )
-    }
+      ))
   }
 
   /// Update volatile metadata for the currently active state on a domain,
@@ -70,8 +73,6 @@ public struct HitchScope {
   public static func updateVolatileMetadata(
     _ domain: String, _ metadata: [String: HitchScopeMetadataValue]
   ) {
-    Task {
-      await HitchScopeRuntime.shared.updateVolatileMetadata(domain: domain, metadata: metadata)
-    }
+    CommandQueue.shared.send(.updateVolatileMetadata(domain: domain, metadata: metadata))
   }
 }
