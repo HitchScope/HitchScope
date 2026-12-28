@@ -23,7 +23,7 @@ struct MetricAggregateIngestEvent: Codable, Sendable {
   /// was built from ("stateSnapshot" or "fullDayInterval"). Kept as a plain
   /// string, matching `kind`'s own "no shared enum with the backend" choice.
   let source: String
-  let raw: [String: JSONValue]
+  var raw: [String: JSONValue]
   /// The app, OS and device from the report's own environment - see
   /// `IngestEvent`'s fields of the same names.
   var appVersion: String? = nil
