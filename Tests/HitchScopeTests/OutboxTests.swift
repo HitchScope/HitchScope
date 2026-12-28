@@ -287,4 +287,55 @@ final class OutboxTests: XCTestCase {
     XCTAssertFalse(retryScheduled)
     XCTAssertTrue(filesOnDisk().isEmpty)
   }
+
+  /// A 403 or 404 can come from a proxy or a suspended host rather than the
+  /// API, so the batch is kept and the backoff retries it.
+  func testForbiddenAndNotFoundKeepTheBatch() async {
+    // Each pass ends with the outbox empty again, ready for the next.
+    for status in [403, 404] {
+      var calls = 0
+      StubURLProtocol.handler = { _ in
+        calls += 1
+        return (status, Data())
+      }
+      let runtime = runtime()
+      await runtime.setAPIKeyForTesting("key")
+
+      await runtime.enqueue(sampleEvent())
+
+      XCTAssertEqual(calls, 1, "\(status): no immediate retry")
+      let pending = await runtime.pendingBatchCount
+      XCTAssertEqual(pending, 1, "\(status)")
+      XCTAssertEqual(filesOnDisk().count, 1, "\(status): kept on disk")
+      let retryScheduled = await runtime.hasScheduledRetry
+      XCTAssertTrue(retryScheduled, "\(status)")
+
+      StubURLProtocol.handler = { _ in (201, Self.accepted) }
+      await runtime.waitForScheduledRetryForTesting()
+      let stillPending = await runtime.pendingBatchCount
+      XCTAssertEqual(stillPending, 0, "\(status): the later attempt sends it")
+    }
+  }
+
+  /// One NaN in a report must not make the whole batch fail to encode and
+  /// be dropped.
+  func testNonFiniteMetricValueStillSends() async {
+    StubURLProtocol.handler = { _ in (201, Self.accepted) }
+    let runtime = runtime()
+    await runtime.setAPIKeyForTesting("key")
+    let metric = MetricAggregateMapper.map(
+      MetricAggregateSummary(
+        states: [], windowStart: Date(), windowEnd: Date(),
+        kind: .hitchTime(ratio: .nan, totalHitchMs: 12, totalAnimationMs: .infinity)))
+
+    await runtime.enqueueMetrics([metric, sampleMetric()])
+
+    let sent = Self.firstRequestBody()["metrics"] as? [[String: Any]]
+    XCTAssertEqual(sent?.count, 2)
+    XCTAssertNil(sent?.first?["hitchRatio"])
+    XCTAssertEqual(sent?.first?["totalHitchMs"] as? Double, 12)
+    let pending = await runtime.pendingBatchCount
+    XCTAssertEqual(pending, 0)
+    XCTAssertTrue(filesOnDisk().isEmpty)
+  }
 }

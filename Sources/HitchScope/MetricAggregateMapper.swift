@@ -166,6 +166,24 @@ enum MetricAggregateMapper {
     ]
   }
 
+  private static func finite(_ value: Double?) -> Double? {
+    value.flatMap { $0.isFinite ? $0 : nil }
+  }
+
+  /// `raw` minus any non-finite double, at any depth.
+  private static func withoutNonFinite(_ raw: [String: JSONValue]) -> [String: JSONValue] {
+    raw.compactMapValues(finiteOnly)
+  }
+
+  private static func finiteOnly(_ value: JSONValue) -> JSONValue? {
+    switch value {
+    case .double(let number): number.isFinite ? value : nil
+    case .array(let items): .array(items.compactMap(finiteOnly))
+    case .object(let fields): .object(withoutNonFinite(fields))
+    case .string, .int, .bool, .null: value
+    }
+  }
+
   private static func event(
     _ summary: MetricAggregateSummary,
     kind: String,
@@ -187,21 +205,23 @@ enum MetricAggregateMapper {
     raw["hasExceededStateLimit"] = .bool(summary.hasExceededStateLimit)
     if let osBuildNumber = summary.osBuildNumber { raw["osBuildNumber"] = .string(osBuildNumber) }
 
+    // JSON has no NaN or infinity: one would make the whole batch fail to
+    // encode, so it's left out instead.
     return MetricAggregateIngestEvent(
       kind: kind,
       states: summary.states,
       windowStart: summary.windowStart,
       windowEnd: summary.windowEnd,
       sampleCount: sampleCount,
-      p50Ms: p50Ms,
-      p95Ms: p95Ms,
-      meanMs: meanMs,
-      hitchRatio: hitchRatio,
-      totalHitchMs: totalHitchMs,
-      totalAnimMs: totalAnimMs,
-      peakMemoryMB: peakMemoryMB,
+      p50Ms: finite(p50Ms),
+      p95Ms: finite(p95Ms),
+      meanMs: finite(meanMs),
+      hitchRatio: finite(hitchRatio),
+      totalHitchMs: finite(totalHitchMs),
+      totalAnimMs: finite(totalAnimMs),
+      peakMemoryMB: finite(peakMemoryMB),
       source: summary.source.rawValue,
-      raw: raw,
+      raw: withoutNonFinite(raw),
       appVersion: summary.appVersion,
       osVersion: summary.osVersion,
       deviceModel: summary.deviceModel

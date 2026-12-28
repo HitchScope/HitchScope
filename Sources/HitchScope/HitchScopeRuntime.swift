@@ -88,7 +88,7 @@ actor HitchScopeRuntime {
   /// `updateVolatileMetadata` without constructing a real `MetricKitBridge`
   /// (which requires a live `MetricManager`).
   func setDeclaredDomainsForTesting(_ domains: Set<String>) {
-    declaredDomains = domains
+    declaredDomains = Set(domains.map { Self.truncatedStateName($0, kind: "domain") })
   }
 
   /// Test-only seam: sets the key `start` would, without starting MetricKit.
@@ -111,6 +111,8 @@ actor HitchScopeRuntime {
   func start(apiKey: String, trackedStates: Set<String>) {
     guard self.apiKey == nil else { return }  // idempotent: ignore a second configure()
     self.apiKey = apiKey
+    // Truncated like `reportState`'s domains, so they still match.
+    let trackedStates = Set(trackedStates.map { Self.truncatedStateName($0, kind: "domain") })
     self.declaredDomains = trackedStates
 
     // .default, not .info - .info is only kept in a volatile memory buffer
@@ -196,10 +198,33 @@ actor HitchScopeRuntime {
     await flush()
   }
 
+  /// The server's limit on a state's domain and label, in characters
+  /// (UTF-16 code units, as the server counts them).
+  static let maxStateNameLength = 256
+
+  /// `name` cut to `maxStateNameLength` on a character boundary, logged when
+  /// it's cut: the server rejects a whole metric batch with a longer one.
+  static func truncatedStateName(_ name: String, kind: String) -> String {
+    guard name.utf16.count > maxStateNameLength else { return name }
+    var truncated = ""
+    var length = 0
+    for character in name {
+      length += character.utf16.count
+      guard length <= maxStateNameLength else { break }
+      truncated.append(character)
+    }
+    os_log(
+      .error, log: log, "state %{public}@ longer than %d characters was truncated: %{public}@",
+      kind, maxStateNameLength, truncated)
+    return truncated
+  }
+
   func reportState(
     domain: String, label: String?, stableMetadata: [String: HitchScopeMetadataValue],
     volatileMetadata: [String: HitchScopeMetadataValue]
   ) async {
+    let domain = Self.truncatedStateName(domain, kind: "domain")
+    let label = label.map { Self.truncatedStateName($0, kind: "label") }
     guard declaredDomains.contains(domain) else {
       lastRejectionReason = "undeclaredDomain"
       os_log(
@@ -227,6 +252,7 @@ actor HitchScopeRuntime {
   }
 
   func updateVolatileMetadata(domain: String, metadata: [String: HitchScopeMetadataValue]) async {
+    let domain = Self.truncatedStateName(domain, kind: "domain")
     guard declaredDomains.contains(domain) else {
       lastRejectionReason = "undeclaredDomain"
       os_log(
@@ -315,26 +341,35 @@ actor HitchScopeRuntime {
       // chunks succeeded before one failed): resending them would ingest
       // them twice.
       outbox.markSent(outcome.sentCount, of: entry.id)
+      if outcome.skippedCount > 0 {
+        os_log(
+          .error, log: Self.log, "dropped %d item(s) too large for the server (413)",
+          outcome.skippedCount)
+      }
       guard let error = outcome.error else {
         os_log(.default, log: Self.log, "flushed %d item(s)", outcome.accepted)
         continue
-      }
-      if error.isRetryable {
-        os_log(
-          .error, log: Self.log, "flush failed, will retry: %{public}@",
-          String(describing: error))
-        return .retryLater
       }
       if case .invalidAPIKey = error {
         os_log(.error, log: Self.log, "flush failed: the API key was rejected (401)")
         return .invalidAPIKey
       }
-      // Rejected in a way a retry can't fix (a 4xx such as a validation
-      // error, or an unencodable batch): drop it so it doesn't block the rest.
+      if error.shouldDrop {
+        // The server says the content is bad (400, 422), or the batch can't
+        // be encoded: a retry can't fix it, so drop it so it doesn't block
+        // the rest.
+        os_log(
+          .error, log: Self.log, "dropping a batch the server can't accept: %{public}@",
+          String(describing: error))
+        outbox.remove(entry.id)
+        continue
+      }
+      // Anything else (5xx, timeouts, offline, or a 403/404 from a proxy or
+      // a suspended host) may work later: keep it, within the outbox's limits.
       os_log(
-        .error, log: Self.log, "dropping a batch the server can't accept: %{public}@",
+        .error, log: Self.log, "flush failed, will retry: %{public}@",
         String(describing: error))
-      outbox.remove(entry.id)
+      return .retryLater
     }
     return .done
   }

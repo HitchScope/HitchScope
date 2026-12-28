@@ -194,6 +194,95 @@ final class IngestClientTests: XCTestCase {
     XCTAssertTrue(IngestClient.IngestError.transportError(URLError(.timedOut)).isRetryable)
   }
 
+  /// Only content the server calls bad is dropped; a 403 or 404 (a proxy,
+  /// a suspended host) may work later.
+  func testOnlyBadContentIsDropped() {
+    for status in [400, 422] {
+      XCTAssertTrue(IngestClient.IngestError.serverError(status: status).shouldDrop, "\(status)")
+    }
+    for status in [403, 404, 408, 429, 500, 503] {
+      XCTAssertFalse(IngestClient.IngestError.serverError(status: status).shouldDrop, "\(status)")
+    }
+    XCTAssertFalse(IngestClient.IngestError.invalidAPIKey.shouldDrop)
+    XCTAssertFalse(IngestClient.IngestError.transportError(URLError(.timedOut)).shouldDrop)
+    XCTAssertTrue(IngestClient.IngestError.encodingFailed(URLError(.unknown)).shouldDrop)
+  }
+
+  private func largeEvent(bytes: Int) -> IngestEvent {
+    IngestEvent(
+      type: .hang, states: [], occurredAt: Date(),
+      payload: ["padding": .string(String(repeating: "x", count: bytes))])
+  }
+
+  func testLargeBatchIsSplitUnderTheSizeLimit() async {
+    StubURLProtocol.handler = { request in
+      let count = Self.items("events", in: request).count
+      return (201, #"{"accepted": \#(count)}"#.data(using: .utf8)!)
+    }
+    let client = IngestClient(
+      baseURL: URL(string: "https://example.com")!, apiKey: "key", session: stubbedSession())
+    let events = (0..<10).map { _ in largeEvent(bytes: 200_000) }
+
+    let outcome = await client.send(
+      appVersion: "1.0", osVersion: "27.0", deviceModel: "iPhone", events: events)
+
+    XCTAssertNil(outcome.error)
+    XCTAssertEqual(outcome.sentCount, 10)
+    XCTAssertEqual(outcome.accepted, 10)
+    let requests = StubURLProtocol.capturedRequests
+    XCTAssertGreaterThan(requests.count, 1)
+    for request in requests {
+      XCTAssertLessThanOrEqual(Self.body(of: request).count, IngestClient.maxBodyBytes)
+    }
+    XCTAssertEqual(requests.map { Self.items("events", in: $0).count }.reduce(0, +), 10)
+  }
+
+  func test413SplitsTheRequest() async {
+    StubURLProtocol.handler = { request in
+      let count = Self.items("events", in: request).count
+      return count > 1 ? (413, Data()) : (201, #"{"accepted": 1}"#.data(using: .utf8)!)
+    }
+    let client = IngestClient(
+      baseURL: URL(string: "https://example.com")!, apiKey: "key", session: stubbedSession())
+    var events = (0..<4).map { _ in sampleEvent() }
+    for index in events.indices { events[index].eventId = "event-\(index)" }
+
+    let outcome = await client.send(
+      appVersion: "1.0", osVersion: "27.0", deviceModel: "iPhone", events: events)
+
+    XCTAssertNil(outcome.error)
+    XCTAssertEqual(outcome.sentCount, 4)
+    XCTAssertEqual(outcome.skippedCount, 0)
+    let accepted = StubURLProtocol.capturedRequests
+      .map { Self.items("events", in: $0) }
+      .filter { $0.count == 1 }
+      .map { $0[0]["eventId"] as? String }
+    XCTAssertEqual(accepted, ["event-0", "event-1", "event-2", "event-3"], "sent in order")
+  }
+
+  /// One item the server won't take at any size is skipped, not allowed to
+  /// block the items after it.
+  func testSingleItemThatGets413IsSkipped() async {
+    StubURLProtocol.handler = { request in
+      let events = Self.items("events", in: request)
+      let tooLarge = events.contains { $0["eventId"] as? String == "huge" }
+      return tooLarge
+        ? (413, Data()) : (201, #"{"accepted": \#(events.count)}"#.data(using: .utf8)!)
+    }
+    let client = IngestClient(
+      baseURL: URL(string: "https://example.com")!, apiKey: "key", session: stubbedSession())
+    var events = (0..<3).map { _ in sampleEvent() }
+    events[1].eventId = "huge"
+
+    let outcome = await client.send(
+      appVersion: "1.0", osVersion: "27.0", deviceModel: "iPhone", events: events)
+
+    XCTAssertNil(outcome.error)
+    XCTAssertEqual(outcome.sentCount, 3)
+    XCTAssertEqual(outcome.skippedCount, 1)
+    XCTAssertEqual(outcome.accepted, 2)
+  }
+
   func testClientErrorDoesNotRetry() async {
     var callCount = 0
     StubURLProtocol.handler = { _ in
