@@ -24,14 +24,28 @@ struct IngestClient: Sendable {
     case transportError(Error)
     case encodingFailed(Error)
 
-    /// 5xx, 408, 429, timeouts and network errors are worth another try;
-    /// other 4xx (and a batch that can't be encoded) would fail the same way
-    /// again. 401 never retries — the key is wrong.
+    /// 5xx, 408, 429, timeouts and network errors are worth an immediate
+    /// second try. Other statuses wait for `HitchScopeRuntime`'s backoff or
+    /// are dropped (`shouldDrop`). 401 never retries — the key is wrong.
     var isRetryable: Bool {
       switch self {
       case .invalidAPIKey, .encodingFailed: false
       case .serverError(let status): status >= 500 || status == 408 || status == 429
       case .transportError: true
+      }
+    }
+
+    /// Only when the server says the content itself is bad (400, 422), or
+    /// the batch can't be encoded, would every later attempt fail the same
+    /// way. Anything else, such as a 403 or 404 from a proxy or a suspended
+    /// host, is kept for a later attempt (still bounded by the outbox's age
+    /// and size limits). A 413 never gets here: `send` splits the request,
+    /// and skips a single item that's still too large.
+    var shouldDrop: Bool {
+      switch self {
+      case .encodingFailed: true
+      case .serverError(let status): status == 400 || status == 422
+      case .invalidAPIKey, .transportError: false
       }
     }
   }
@@ -40,10 +54,12 @@ struct IngestClient: Sendable {
   /// `sentCount` is always a safe prefix-length of the input array to drop
   /// from the caller's buffer — even when `error` is non-nil, since
   /// whichever chunks preceded the failing one were genuinely accepted by
-  /// the server. Resending them on the next flush would duplicate-ingest
-  /// them rather than "retry" anything.
+  /// the server (or skipped, see `skippedCount`). Resending them on the next
+  /// flush would duplicate-ingest them rather than "retry" anything.
   struct Outcome: Sendable {
     let sentCount: Int
+    /// Items within `sentCount` that weren't sent: each alone got a 413.
+    var skippedCount = 0
     /// Server-reported accepted count across whichever chunks succeeded —
     /// informational (logging) only, not what buffer-trimming should use:
     /// the server may accept fewer than a chunk's size for reasons that
@@ -66,26 +82,20 @@ struct IngestClient: Sendable {
     }
   }
 
-  /// Sends one request per chunk of up to 500 events (the backend's max
-  /// batch size). Returns once every chunk has either succeeded or
-  /// exhausted its retry.
+  /// The backend's max batch size.
+  static let maxItemsPerRequest = 500
+  /// Under the server's 1 MiB body limit, with room to spare.
+  static let maxBodyBytes = 900_000
+
+  /// Sends one request per chunk of up to 500 events and about 900 KB.
+  /// Returns once every chunk has either succeeded or exhausted its retry.
   func send(appVersion: String, osVersion: String, deviceModel: String, events: [IngestEvent]) async
     -> Outcome
   {
-    var sentCount = 0
-    var totalAccepted = 0
-    for chunk in events.chunked(into: 500) {
-      let request = IngestRequest(
-        appVersion: appVersion, osVersion: osVersion, deviceModel: deviceModel, events: chunk)
-      switch await postWithRetry(path: "v1/ingest", body: request) {
-      case .success(let accepted):
-        sentCount += chunk.count
-        totalAccepted += accepted
-      case .failure(let error):
-        return Outcome(sentCount: sentCount, accepted: totalAccepted, error: error)
-      }
+    await sendInChunks(events, path: "v1/ingest") {
+      IngestRequest(
+        appVersion: appVersion, osVersion: osVersion, deviceModel: deviceModel, events: $0)
     }
-    return Outcome(sentCount: sentCount, accepted: totalAccepted, error: nil)
   }
 
   /// Same shape as `send`, for the separate metric-aggregates stream (a
@@ -97,21 +107,81 @@ struct IngestClient: Sendable {
   )
     async -> Outcome
   {
-    var sentCount = 0
-    var totalAccepted = 0
-    for chunk in metrics.chunked(into: 500) {
-      let request = MetricAggregateIngestRequest(
-        appVersion: appVersion, osVersion: osVersion, deviceModel: deviceModel, metrics: chunk,
+    await sendInChunks(metrics, path: "v1/ingest-metrics") {
+      MetricAggregateIngestRequest(
+        appVersion: appVersion, osVersion: osVersion, deviceModel: deviceModel, metrics: $0,
         sdkVersion: sdkVersion)
-      switch await postWithRetry(path: "v1/ingest-metrics", body: request) {
-      case .success(let accepted):
-        sentCount += chunk.count
-        totalAccepted += accepted
-      case .failure(let error):
-        return Outcome(sentCount: sentCount, accepted: totalAccepted, error: error)
+    }
+  }
+
+  private struct Progress {
+    var sentCount = 0
+    var skippedCount = 0
+    var accepted = 0
+  }
+
+  private func sendInChunks<Item, Body: Encodable>(
+    _ items: [Item], path: String, request: ([Item]) -> Body
+  ) async -> Outcome {
+    var progress = Progress()
+    for chunk in items.chunked(into: Self.maxItemsPerRequest) {
+      if let error = await sendSplitting(
+        chunk[...], path: path, request: request, progress: &progress)
+      {
+        return Outcome(
+          sentCount: progress.sentCount, skippedCount: progress.skippedCount,
+          accepted: progress.accepted, error: error)
       }
     }
-    return Outcome(sentCount: sentCount, accepted: totalAccepted, error: nil)
+    return Outcome(
+      sentCount: progress.sentCount, skippedCount: progress.skippedCount,
+      accepted: progress.accepted, error: nil)
+  }
+
+  /// Sends `items` as one request, or in halves (in order) while its body is
+  /// over `maxBodyBytes` or the server answers 413. A single item that still
+  /// gets a 413 is skipped: no later attempt would fit it either. Returns
+  /// the error that stopped it, with `progress` covering what went before.
+  private func sendSplitting<Item, Body: Encodable>(
+    _ items: ArraySlice<Item>, path: String, request: ([Item]) -> Body,
+    progress: inout Progress
+  ) async -> IngestError? {
+    let body: Data
+    do {
+      body = try encoder.encode(request(Array(items)))
+    } catch {
+      return .encodingFailed(error)
+    }
+    if body.count > Self.maxBodyBytes, items.count > 1 {
+      return await sendHalves(items, path: path, request: request, progress: &progress)
+    }
+    switch await postWithRetry(path: path, body: body) {
+    case .success(let accepted):
+      progress.sentCount += items.count
+      progress.accepted += accepted
+      return nil
+    case .failure(.serverError(status: 413)) where items.count > 1:
+      return await sendHalves(items, path: path, request: request, progress: &progress)
+    case .failure(.serverError(status: 413)):
+      progress.sentCount += 1
+      progress.skippedCount += 1
+      return nil
+    case .failure(let error):
+      return error
+    }
+  }
+
+  private func sendHalves<Item, Body: Encodable>(
+    _ items: ArraySlice<Item>, path: String, request: ([Item]) -> Body,
+    progress: inout Progress
+  ) async -> IngestError? {
+    let middle = items.startIndex + items.count / 2
+    if let error = await sendSplitting(
+      items[..<middle], path: path, request: request, progress: &progress)
+    {
+      return error
+    }
+    return await sendSplitting(items[middle...], path: path, request: request, progress: &progress)
   }
 
   enum KeyCheckResult: Equatable, Sendable {
@@ -149,9 +219,7 @@ struct IngestClient: Sendable {
     }
   }
 
-  private func postWithRetry<Body: Encodable>(path: String, body: Body) async -> Result<
-    Int, IngestError
-  > {
+  private func postWithRetry(path: String, body: Data) async -> Result<Int, IngestError> {
     let result = await attempt(path: path, body: body)
     if case .failure(let error) = result, error.isRetryable {
       return await attempt(path: path, body: body)
@@ -159,18 +227,12 @@ struct IngestClient: Sendable {
     return result
   }
 
-  private func attempt<Body: Encodable>(path: String, body: Body) async -> Result<Int, IngestError>
-  {
+  private func attempt(path: String, body: Data) async -> Result<Int, IngestError> {
     var urlRequest = URLRequest(url: baseURL.appendingPathComponent(path))
     urlRequest.httpMethod = "POST"
     urlRequest.setValue("application/json", forHTTPHeaderField: "content-type")
     urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-
-    do {
-      urlRequest.httpBody = try encoder.encode(body)
-    } catch {
-      return .failure(.encodingFailed(error))
-    }
+    urlRequest.httpBody = body
 
     do {
       let (data, response) = try await session.data(for: urlRequest)
