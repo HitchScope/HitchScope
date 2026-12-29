@@ -90,7 +90,7 @@ Each diagnostic and each metric report is saved to disk before it's sent (one JS
 - **Limits:** the outbox keeps at most 7 days or 2 MB of unsent data, dropping the oldest first.
 - **No duplicates:** each diagnostic carries an `eventId`, and each item from a metric report carries the report's `reportId` with its `reportIndex` (0 to n-1). They're made once when the report arrives and saved with it in the outbox, so a retry resends the same IDs and the server stores each item once, even when the first try reached it but its response was lost. When part of a large batch was accepted before a later part failed, only the unsent part is kept and resent.
 
-Each metric upload also carries `sdkVersion`, the `HitchScope.version` of the SDK that saved the batch (for example `"0.0.4"`), so the server can tell which SDK version sent its data. Batches saved by an older SDK, still waiting in the outbox after an update, are sent without it.
+Each metric upload also carries `sdkVersion`, the `HitchScope.version` of the SDK that saved the batch (for example `"0.0.5"`), so the server can tell which SDK version sent its data. Batches saved by an older SDK, still waiting in the outbox after an update, are sent without it.
 
 **Development builds:** metrics from a build run from Xcode (a simulator, or a device build whose provisioning profile allows debugging) carry `isDevelopmentBuild: true` in their `raw` data, so they don't count toward release comparisons. App Store, TestFlight, ad hoc and enterprise builds aren't flagged. Only reports recorded on the version that's running are flagged: a report from an earlier App Store version, delivered after you install a development build over it, still counts.
 
@@ -125,7 +125,7 @@ An `Example/` app is included for exercising local SDK changes on a simulator wi
 ## Releasing
 
 1. Set `HitchScope.version` in `Sources/HitchScope/HitchScope.swift` to the new version (`x.y.z`, no `v`), and merge that change.
-2. Tag that commit with the same version (`git tag 0.0.4 && git push origin 0.0.4`).
+2. Tag that commit with the same version (`git tag 0.0.5 && git push origin 0.0.5`).
 
 The tag and the constant must match: the constant is what each metric upload reports as its `sdkVersion`.
 
