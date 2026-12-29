@@ -100,13 +100,15 @@ final class OutboxTests: XCTestCase {
   }
 
   /// A retry after relaunch resends the IDs made when the report arrived,
-  /// so the server can drop the duplicate, and the same development-build flag.
+  /// so the server can drop the duplicate, and the same development-build and
+  /// multiple-versions flags.
   func testReportAndEventIdsSurviveTheRoundTripToDisk() throws {
     var event = sampleEvent()
     event.eventId = "E1A3C1B4-0D6C-4C59-9D3C-2E54B3B0A001"
     var metric = MetricAggregateMapper.map(
       MetricAggregateSummary(
-        states: [], windowStart: Date(), windowEnd: Date(), kind: .peakMemory(megabytes: 100)),
+        states: [], windowStart: Date(), windowEnd: Date(), kind: .peakMemory(megabytes: 100),
+        includesMultipleApplicationVersions: true),
       isDevelopmentBuild: true)
     metric.reportId = "7F0C2D9E-5B1A-4E8F-A1D2-3C4B5A6F7E80"
     metric.reportIndex = 3
@@ -131,6 +133,7 @@ final class OutboxTests: XCTestCase {
         XCTAssertEqual(metrics.map(\.reportId), [metric.reportId])
         XCTAssertEqual(metrics.map(\.reportIndex), [3])
         XCTAssertEqual(metrics.first?.raw["isDevelopmentBuild"], .bool(true))
+        XCTAssertEqual(metrics.first?.raw["includesMultipleApplicationVersions"], .bool(true))
       }
     }
   }
@@ -173,7 +176,8 @@ final class OutboxTests: XCTestCase {
   }
 
   /// A batch saved by an SDK older than the field has no `sdkVersion` on
-  /// disk. It still loads and sends, just without one.
+  /// disk (nor `includesMultipleApplicationVersions` in its metrics' `raw`).
+  /// It still loads and sends, just without one.
   func testBatchSavedBeforeTheSDKVersionFieldStillSends() async throws {
     Outbox(directory: directory).add(
       OutboxBatch(
@@ -181,6 +185,7 @@ final class OutboxTests: XCTestCase {
         payload: .metrics([sampleMetric()])))
     let saved = try String(contentsOf: XCTUnwrap(filesOnDisk().first), encoding: .utf8)
     XCTAssertFalse(saved.contains("sdkVersion"), "saved in the pre-field shape")
+    XCTAssertFalse(saved.contains("includesMultipleApplicationVersions"))
 
     StubURLProtocol.handler = { _ in (201, Self.accepted) }
     let relaunched = runtime()

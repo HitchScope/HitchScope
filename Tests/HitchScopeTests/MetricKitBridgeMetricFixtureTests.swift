@@ -305,6 +305,63 @@ final class MetricKitBridgeMetricFixtureTests: XCTestCase {
     for event in release { XCTAssertNil(event.raw["isDevelopmentBuild"]) }
   }
 
+  /// A real fixture with its JSON `environment` changed by `edit` before
+  /// decoding, so a test can cover values no capture has yet.
+  private func loadFixture(
+    _ name: String, editingEnvironment edit: (inout [String: Any]?) -> Void
+  ) throws -> MetricReport {
+    let url = try XCTUnwrap(
+      Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
+    var json = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    var environment = json["environment"] as? [String: Any]
+    edit(&environment)
+    json["environment"] = environment
+    return try JSONDecoder().decode(
+      MetricReport.self, from: JSONSerialization.data(withJSONObject: json))
+  }
+
+  /// `.822` has both state entries and a full-day entry, so both sections
+  /// are covered.
+  func testReportSpanningAnUpdateFlagsEveryItem() throws {
+    let report = try loadFixture("metric-20260913T053136.822") {
+      $0?["includesMultipleApplicationVersions"] = true
+    }
+    let events = MetricKitBridge.ingestMetrics(
+      for: report, isDevelopmentBuild: false, runningAppVersion: "1.0")
+
+    XCTAssertTrue(events.contains { $0.source == MetricAggregateSource.stateSnapshot.rawValue })
+    XCTAssertTrue(events.contains { $0.source == MetricAggregateSource.fullDayInterval.rawValue })
+    for event in events {
+      XCTAssertEqual(event.raw["includesMultipleApplicationVersions"], .bool(true))
+    }
+  }
+
+  /// The captured fixtures all say `false`.
+  func testReportFromOneVersionLeavesTheFlagOut() throws {
+    for name in ["metric-20260913T053136.822", "metric-20260914T051245.161"] {
+      let report = try loadFixture(name)
+      let events = MetricKitBridge.ingestMetrics(
+        for: report, isDevelopmentBuild: false, runningAppVersion: "1.0")
+      XCTAssertFalse(events.isEmpty, name)
+      for event in events {
+        XCTAssertNil(event.raw["includesMultipleApplicationVersions"], name)
+      }
+    }
+  }
+
+  func testReportWithoutEnvironmentLeavesTheFlagOut() throws {
+    let report = try loadFixture("metric-20260913T053136.822") { $0 = nil }
+    XCTAssertNil(report.environment)
+    let events = MetricKitBridge.ingestMetrics(
+      for: report, isDevelopmentBuild: false, runningAppVersion: "1.0")
+
+    XCTAssertFalse(events.isEmpty)
+    for event in events {
+      XCTAssertNil(event.raw["includesMultipleApplicationVersions"])
+    }
+  }
+
   func testEveryRealSummaryMapsToAnIngestEventWithoutCrashing() throws {
     for name in [
       "metric-20260913T053136.820", "metric-20260913T053136.822",

@@ -96,6 +96,8 @@ Each metric upload also carries `sdkVersion`, the `HitchScope.version` of the SD
 
 Each event and metric carries the app version, OS version and device model from its own MetricKit report (`appVersion`, `osVersion`, `deviceModel` on the event), so a report delivered after an app or OS update is still filed under the version it was recorded on. The same fields at the top of each upload are the device's values when the batch was saved, and only apply to an event that doesn't carry its own.
 
+**Reports that span an update:** a MetricKit report covers a day. When the app was updated during that day, the report is filed under the newer version but also holds usage of the earlier one, and its metrics carry `includesMultipleApplicationVersions: true` in their `raw` data. The key is left out when the report covers one version. Like the IDs, it's saved with the metrics in the outbox, so a retry sends the same value.
+
 ## Requirements
 
 Package floor is iOS 17+, so the app you add it to doesn't need to raise its own deployment target. All real functionality is built on APIs introduced in iOS 27, though — `HitchScope.configure`/`reportState`/`updateVolatileMetadata` are safe to call unconditionally on any supported OS version, but do nothing at all below iOS 27 (no MetricKit subscription is ever created). There's no partial/degraded functionality on 17-26 - it's a full no-op until the device is on 27.
