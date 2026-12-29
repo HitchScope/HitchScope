@@ -204,6 +204,10 @@ enum MetricAggregateMapper {
     raw["isTestFlightApp"] = .bool(summary.isTestFlightApp)
     raw["hasExceededStateLimit"] = .bool(summary.hasExceededStateLimit)
     if let osBuildNumber = summary.osBuildNumber { raw["osBuildNumber"] = .string(osBuildNumber) }
+    // Only when true: most reports cover a single app version.
+    if summary.includesMultipleApplicationVersions {
+      raw["includesMultipleApplicationVersions"] = .bool(true)
+    }
 
     // JSON has no NaN or infinity: one would make the whole batch fail to
     // encode, so it's left out instead.

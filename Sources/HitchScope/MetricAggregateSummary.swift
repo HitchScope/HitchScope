@@ -90,6 +90,10 @@ struct MetricAggregateSummary: Sendable {
   let appVersion: String?
   let osVersion: String?
   let deviceModel: String?
+  /// From `environment.includesMultipleApplicationVersions`: the window spans
+  /// an app update, so `appVersion` (the newest one) also covers usage of an
+  /// earlier version. `false` when the report has no `environment`.
+  let includesMultipleApplicationVersions: Bool
   let source: MetricAggregateSource
 
   init(
@@ -97,6 +101,7 @@ struct MetricAggregateSummary: Sendable {
     lowPowerModeEnabled: Bool = false, isTestFlightApp: Bool = false,
     hasExceededStateLimit: Bool = false, osBuildNumber: String? = nil,
     appVersion: String? = nil, osVersion: String? = nil, deviceModel: String? = nil,
+    includesMultipleApplicationVersions: Bool = false,
     source: MetricAggregateSource = .stateSnapshot
   ) {
     self.states = states
@@ -110,6 +115,7 @@ struct MetricAggregateSummary: Sendable {
     self.appVersion = appVersion
     self.osVersion = osVersion
     self.deviceModel = deviceModel
+    self.includesMultipleApplicationVersions = includesMultipleApplicationVersions
     self.source = source
   }
 }

@@ -50,6 +50,21 @@ final class MetricAggregateMapperTests: XCTestCase {
     XCTAssertNil(event.raw["osBuildNumber"])
   }
 
+  func testMultipleApplicationVersionsFlagIncludedInRawWhenTrue() {
+    let event = MetricAggregateMapper.map(
+      MetricAggregateSummary(
+        states: states, windowStart: windowStart, windowEnd: windowEnd,
+        kind: .peakMemory(megabytes: 100), includesMultipleApplicationVersions: true))
+
+    XCTAssertEqual(event.raw["includesMultipleApplicationVersions"], .bool(true))
+  }
+
+  func testMultipleApplicationVersionsFlagOmittedFromRawWhenFalse() {
+    let event = MetricAggregateMapper.map(summary(.peakMemory(megabytes: 100)))
+
+    XCTAssertNil(event.raw["includesMultipleApplicationVersions"])
+  }
+
   func testCPUTimeMapsToRaw() {
     let event = MetricAggregateMapper.map(summary(.cpuTime(ms: 4200)))
 

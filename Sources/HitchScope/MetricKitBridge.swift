@@ -259,6 +259,8 @@ actor MetricKitBridge {
     let appVersion = nonEmpty(report.environment?.latestApplicationVersion)
     let osVersion = nonEmpty(report.environment?.osVersion.number)
     let deviceModel = nonEmpty(report.environment?.deviceType)
+    let includesMultipleApplicationVersions =
+      report.environment?.includesMultipleApplicationVersions ?? false
 
     var summaries: [MetricAggregateSummary] = []
     for stateEntry in report.stateEntries {
@@ -275,7 +277,8 @@ actor MetricKitBridge {
             states: states, windowStart: windowStart, windowEnd: windowEnd, kind: kind,
             lowPowerModeEnabled: lowPowerModeEnabled, isTestFlightApp: isTestFlightApp,
             hasExceededStateLimit: hasExceededStateLimit, osBuildNumber: osBuildNumber,
-            appVersion: appVersion, osVersion: osVersion, deviceModel: deviceModel))
+            appVersion: appVersion, osVersion: osVersion, deviceModel: deviceModel,
+            includesMultipleApplicationVersions: includesMultipleApplicationVersions))
       }
     }
     return summaries
@@ -305,6 +308,8 @@ actor MetricKitBridge {
     let appVersion = nonEmpty(report.environment?.latestApplicationVersion)
     let osVersion = nonEmpty(report.environment?.osVersion.number)
     let deviceModel = nonEmpty(report.environment?.deviceType)
+    let includesMultipleApplicationVersions =
+      report.environment?.includesMultipleApplicationVersions ?? false
 
     // Unlike `stateEntries` (always exactly one state), an interval entry's
     // `states` is the real simultaneous combination across every domain -
@@ -324,6 +329,7 @@ actor MetricKitBridge {
           lowPowerModeEnabled: lowPowerModeEnabled, isTestFlightApp: isTestFlightApp,
           hasExceededStateLimit: hasExceededStateLimit, osBuildNumber: osBuildNumber,
           appVersion: appVersion, osVersion: osVersion, deviceModel: deviceModel,
+          includesMultipleApplicationVersions: includesMultipleApplicationVersions,
           source: .fullDayInterval))
     }
     return summaries
