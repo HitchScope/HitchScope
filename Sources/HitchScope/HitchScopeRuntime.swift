@@ -266,18 +266,22 @@ actor HitchScopeRuntime {
     await bridge.updateVolatileMetadata(domain: domain, metadata: metadata)
   }
 
-  func enqueue(_ event: IngestEvent) async {
+  /// Returns once the event is saved in the outbox. The upload starts in
+  /// the background, so a slow or sleeping server doesn't hold up the next
+  /// report: it's saved straight away too, not after the upload finishes.
+  func enqueue(_ event: IngestEvent) {
     outbox.add(Self.batch(.events([event])))
-    await flush()
+    startFlush()
   }
 
   /// Metric aggregates arrive as a whole `MetricReport` at once (roughly
   /// daily), already batched by the caller — saved and flushed together
-  /// as one batch rather than one per value.
-  func enqueueMetrics(_ events: [MetricAggregateIngestEvent]) async {
+  /// as one batch rather than one per value. Like `enqueue`, returns once
+  /// it's saved, without waiting for the upload.
+  func enqueueMetrics(_ events: [MetricAggregateIngestEvent]) {
     guard !events.isEmpty else { return }
     outbox.add(Self.batch(.metrics(events)))
-    await flush()
+    startFlush()
   }
 
   /// The batch-level app/OS/device is only the fallback: each event and
@@ -292,14 +296,23 @@ actor HitchScopeRuntime {
   /// Sends everything in the outbox, oldest first. Returns once this flush,
   /// or the one already in progress, has finished.
   func flush() async {
-    if let flushTask {
+    startFlush()
+    await flushTask?.value
+  }
+
+  /// Starts a flush without waiting for it. If one is already in progress,
+  /// it makes another pass for whatever was added meanwhile.
+  private func startFlush() {
+    if flushTask != nil {
       needsAnotherPass = true
-      await flushTask.value
       return
     }
-    let task = Task { await drain() }
-    flushTask = task
-    await task.value
+    flushTask = Task { await drain() }
+  }
+
+  /// Test-only: waits for the flush in progress, if any, to finish.
+  func waitForFlushForTesting() async {
+    await flushTask?.value
   }
 
   private enum DrainResult {
