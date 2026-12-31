@@ -169,6 +169,7 @@ final class OutboxTests: XCTestCase {
     await runtime.setAPIKeyForTesting("key")
 
     await runtime.enqueueMetrics([sampleMetric()])
+    await runtime.waitForFlushForTesting()
 
     let body = Self.firstRequestBody()
     XCTAssertEqual(body["sdkVersion"] as? String, HitchScope.version)
@@ -203,6 +204,7 @@ final class OutboxTests: XCTestCase {
     let first = runtime()
     await first.setAPIKeyForTesting("key")
     await first.enqueue(sampleEvent())
+    await first.waitForFlushForTesting()
     // Let the backoff run out, as if the app quit while the server slept.
     while await first.hasScheduledRetry {
       await first.waitForScheduledRetryForTesting()
@@ -242,6 +244,7 @@ final class OutboxTests: XCTestCase {
     await runtime.setAPIKeyForTesting("key")
 
     await runtime.enqueue(sampleEvent())
+    await runtime.waitForFlushForTesting()
     XCTAssertEqual(calls, 2)
     let retryScheduled = await runtime.hasScheduledRetry
     XCTAssertTrue(retryScheduled)
@@ -269,6 +272,7 @@ final class OutboxTests: XCTestCase {
     await runtime.setAPIKeyForTesting("bad-key")
 
     await runtime.enqueue(sampleEvent())
+    await runtime.waitForFlushForTesting()
 
     XCTAssertEqual(calls, 1, "401 is neither retried immediately nor scheduled")
     let retryScheduled = await runtime.hasScheduledRetry
@@ -286,6 +290,7 @@ final class OutboxTests: XCTestCase {
     await runtime.setAPIKeyForTesting("key")
 
     await runtime.enqueue(sampleEvent())
+    await runtime.waitForFlushForTesting()
 
     XCTAssertEqual(calls, 1)
     let retryScheduled = await runtime.hasScheduledRetry
@@ -307,6 +312,7 @@ final class OutboxTests: XCTestCase {
       await runtime.setAPIKeyForTesting("key")
 
       await runtime.enqueue(sampleEvent())
+      await runtime.waitForFlushForTesting()
 
       XCTAssertEqual(calls, 1, "\(status): no immediate retry")
       let pending = await runtime.pendingBatchCount
@@ -322,6 +328,43 @@ final class OutboxTests: XCTestCase {
     }
   }
 
+  /// Reports that arrive while an upload is stuck on a slow or sleeping
+  /// server are saved straight away, not after it, so a kill meanwhile
+  /// doesn't lose them. They're sent once the first upload finishes.
+  func testReportsAreSavedWhileAnUploadIsStalled() async {
+    let inFlight = expectation(description: "first upload in flight")
+    let release = DispatchSemaphore(value: 0)
+    var calls = 0
+    StubURLProtocol.handler = { _ in
+      calls += 1
+      if calls == 1 {
+        inFlight.fulfill()
+        release.wait()
+      }
+      return (201, Self.accepted)
+    }
+    let runtime = runtime()
+    await runtime.setAPIKeyForTesting("key")
+
+    await runtime.enqueue(sampleEvent())
+    await fulfillment(of: [inFlight], timeout: 5)
+    await runtime.enqueue(sampleEvent())
+    await runtime.enqueueMetrics([sampleMetric()])
+
+    let pendingWhileStalled = await runtime.pendingBatchCount
+    XCTAssertEqual(pendingWhileStalled, 3, "both later reports are in the outbox")
+    XCTAssertEqual(filesOnDisk().count, 3, "and on disk")
+    XCTAssertEqual(calls, 1, "the first upload is still in flight")
+
+    release.signal()
+    await runtime.waitForFlushForTesting()
+
+    XCTAssertEqual(calls, 3, "the later reports go out after the first, once each")
+    let pending = await runtime.pendingBatchCount
+    XCTAssertEqual(pending, 0)
+    XCTAssertTrue(filesOnDisk().isEmpty)
+  }
+
   /// One NaN in a report must not make the whole batch fail to encode and
   /// be dropped.
   func testNonFiniteMetricValueStillSends() async {
@@ -334,6 +377,7 @@ final class OutboxTests: XCTestCase {
         kind: .hitchTime(ratio: .nan, totalHitchMs: 12, totalAnimationMs: .infinity)))
 
     await runtime.enqueueMetrics([metric, sampleMetric()])
+    await runtime.waitForFlushForTesting()
 
     let sent = Self.firstRequestBody()["metrics"] as? [[String: Any]]
     XCTAssertEqual(sent?.count, 2)
